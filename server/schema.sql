@@ -2,8 +2,9 @@
 -- Basado en los datos que la app guarda hoy en localStorage:
 --   app_vendors -> users, app_clients -> clients (+ client_phones, client_edits),
 --   app_visits  -> activities
--- Los nombres de columna siguen los campos de la app (camelCase -> snake_case)
--- para que la API los traduzca sin sorpresas.
+-- Estructura al estilo Odoo: todo se liga por ID (nunca se copia el nombre del
+-- cliente o del vendedor) y las columnas usan los nombres de campo de Odoo 14
+-- (res.partner, res.users) para que la sincronización sea 1 a 1.
 
 BEGIN;
 
@@ -34,50 +35,50 @@ CREATE TABLE clients (
     id                    BIGSERIAL PRIMARY KEY,
     name                  TEXT NOT NULL,
     email                 TEXT,
-    address_street_name   TEXT,
-    address_ext_num       TEXT,
-    address_int_num       TEXT,
-    address_neighborhood  TEXT,
-    address_zip_code      VARCHAR(10),
-    address_city          TEXT,
-    lat                   NUMERIC(9,6),
-    lng                   NUMERIC(9,6),
+    street_name           TEXT,                -- addressStreetName  (Odoo: street_name)
+    street_number         TEXT,                -- addressExtNum      (Odoo: street_number)
+    street_number2        TEXT,                -- addressIntNum      (Odoo: street_number2)
+    colony                TEXT,                -- addressNeighborhood (Odoo MX: l10n_mx_edi_colony)
+    zip                   VARCHAR(10),         -- addressZipCode     (Odoo: zip)
+    city                  TEXT,                -- addressCity        (Odoo: city)
+    partner_latitude      NUMERIC(9,6),        -- lat (Odoo: partner_latitude)
+    partner_longitude     NUMERIC(9,6),        -- lng (Odoo: partner_longitude)
     notes                 TEXT,
-    vendor_id             BIGINT REFERENCES users(id) ON DELETE SET NULL,   -- responsable
+    user_id               BIGINT REFERENCES users(id) ON DELETE SET NULL,   -- vendorId: vendedor responsable (Odoo: user_id)
     transfer_to_id        BIGINT REFERENCES users(id) ON DELETE SET NULL,   -- transferStatusId (solicitud pendiente)
     odoo_partner_id       INTEGER UNIQUE,      -- res.partner en Odoo 14 (para la sincronización)
     legacy_id             BIGINT UNIQUE,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX clients_vendor_idx ON clients (vendor_id);
+CREATE INDEX clients_user_idx ON clients (user_id);
 CREATE INDEX clients_name_idx   ON clients (lower(name));
 
 -- Teléfonos de cada cliente (en la app: phones[])
 CREATE TABLE client_phones (
     id         BIGSERIAL PRIMARY KEY,
-    client_id  BIGINT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    partner_id BIGINT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
     phone      TEXT NOT NULL,
     position   SMALLINT NOT NULL DEFAULT 0,
-    UNIQUE (client_id, phone)
+    UNIQUE (partner_id, phone)
 );
 
 -- Historial de cambios de un cliente (en la app: editHistory[])
 CREATE TABLE client_edits (
     id          BIGSERIAL PRIMARY KEY,
-    client_id   BIGINT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    partner_id  BIGINT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
     editor_id   BIGINT REFERENCES users(id) ON DELETE SET NULL,
     editor_name TEXT,                           -- se conserva aunque el usuario se borre
     details     TEXT[] NOT NULL,
     edited_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX client_edits_client_idx ON client_edits (client_id, edited_at DESC);
+CREATE INDEX client_edits_client_idx ON client_edits (partner_id, edited_at DESC);
 
 -- Actividades: visitas, llamadas y tareas (en la app: visits)
 CREATE TABLE activities (
     id               BIGSERIAL PRIMARY KEY,
-    client_id        BIGINT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-    vendor_id        BIGINT REFERENCES users(id) ON DELETE SET NULL,   -- asignado a
+    partner_id       BIGINT NOT NULL REFERENCES clients(id) ON DELETE CASCADE, -- clientId (Odoo: partner_id)
+    user_id          BIGINT REFERENCES users(id) ON DELETE SET NULL,           -- vendorId, asignado a (Odoo: user_id)
     created_by_id    BIGINT REFERENCES users(id) ON DELETE SET NULL,
     type             activity_type   NOT NULL,
     status           activity_status NOT NULL DEFAULT 'scheduled',
@@ -95,8 +96,8 @@ CREATE TABLE activities (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX activities_vendor_date_idx ON activities (vendor_id, date);
-CREATE INDEX activities_client_idx      ON activities (client_id, date DESC);
+CREATE INDEX activities_vendor_date_idx ON activities (user_id, date);
+CREATE INDEX activities_client_idx      ON activities (partner_id, date DESC);
 CREATE INDEX activities_pending_idx     ON activities (date) WHERE status = 'scheduled';
 
 -- updated_at automático
