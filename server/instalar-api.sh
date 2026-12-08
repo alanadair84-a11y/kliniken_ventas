@@ -22,7 +22,8 @@ id kliniken >/dev/null 2>&1 || useradd --system --home "$DIR" --shell /sbin/nolo
 
 echo "==> 3/6 Código desde GitHub ($RAMA)"
 if [ -d "$DIR/.git" ]; then
-  git -C "$DIR" fetch --depth 1 origin "$RAMA" && git -C "$DIR" reset --hard "origin/$RAMA"
+  git -c safe.directory="$DIR" -C "$DIR" fetch --depth 1 origin "$RAMA"
+  git -c safe.directory="$DIR" -C "$DIR" reset --hard "origin/$RAMA"
 else
   git clone --depth 1 --branch "$RAMA" "$REPO" "$DIR"
 fi
