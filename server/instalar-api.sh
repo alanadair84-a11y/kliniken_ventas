@@ -32,6 +32,11 @@ npm ci --omit=dev --no-audit --no-fund
 echo "==> 4/6 Configuración (.env)"
 if [ ! -f .env ]; then
   read -rsp "Contraseña de crm_api (no se muestra al escribir): " PGPASS; echo
+  case "$PGPASS" in *"'"*) echo "La contraseña no puede llevar comilla simple ('). Cámbiala con: sudo -u postgres psql -c '\\password crm_api'"; exit 1;; esac
+  if ! PGPASSWORD="$PGPASS" psql -h 127.0.0.1 -U crm_api -d kliniken_crm -c 'SELECT 1' >/dev/null 2>&1; then
+    echo "Esa contraseña no entra a la base. Ponle una nueva con:  sudo -u postgres psql -c '\\password crm_api'  y vuelve a correr este script."
+    exit 1
+  fi
   read -rp  "Dirección de tu app en Vercel (ej. https://kliniken.vercel.app): " ORIGEN
   umask 077
   cat > .env <<ENV
@@ -39,7 +44,7 @@ PGHOST=127.0.0.1
 PGPORT=5432
 PGDATABASE=kliniken_crm
 PGUSER=crm_api
-PGPASSWORD=$PGPASS
+PGPASSWORD='$PGPASS'
 JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 CORS_ORIGINS=$ORIGEN
 PORT=3100
