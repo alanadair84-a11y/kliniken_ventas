@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { IconExport, IconImport, IconPlus, IconUsers, IconChevronRight } from '../Icons';
 import { getInitials } from '../utils';
 
-export default function Settings({ user, setUser, darkMode, setDarkMode, textScale, setTextScale, clients, setClients, visits, setVisits, vendors, setVendors, theme }) {
+export default function Settings({ user, setUser, darkMode, setDarkMode, textScale, setTextScale, clients, setClients, visits, setVisits, vendors, setVendors, theme, onApiImport = null }) {
   
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [newUserForm, setNewUserForm] = useState({ name: '', lastName: '', initials: '', phone: '', role: 'Vendedor', password: '', managerId: '' });
@@ -38,8 +38,35 @@ export default function Settings({ user, setUser, darkMode, setDarkMode, textSca
     }
   };
 
+  // ---> SERVIDOR: la fusión la hace la API (no duplica aunque se suba dos veces) <---
+  const [importing, setImporting] = useState(false);
+  const readOldPhoneData = () => {
+    try {
+      const get = (k) => JSON.parse(localStorage.getItem(k) || '[]') || [];
+      return { vendedores: get('app_vendors'), clientes: get('app_clients'), visitas: get('app_visits') };
+    } catch (e) { return { vendedores: [], clientes: [], visitas: [] }; }
+  };
+  const oldPhoneData = onApiImport ? readOldPhoneData() : null;
+  const hasOldPhoneData = !!oldPhoneData && (oldPhoneData.clientes.length > 0 || oldPhoneData.visitas.length > 0);
+
+  const sendToServer = async (payload) => {
+    if (user?.role !== 'Administrador') return alert("Solo un Administrador puede subir datos al servidor.");
+    setImporting(true);
+    try {
+      const r = await onApiImport(payload);
+      alert(`✅ Datos subidos al servidor:\n+ ${r.clients} Clientes nuevos\n+ ${r.visits} Actividades nuevas\n+ ${r.vendors} Usuarios nuevos\n(${r.skipped} ya existían y se ignoraron)\n\nCada usuario entra con la misma contraseña de siempre.`);
+      setShowImportModal(false);
+      setImportString('');
+    } catch (err) {
+      alert("❌ " + (err.message || "No se pudieron subir los datos"));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const handleSmartMerge = (e) => {
     e.preventDefault();
+    if (onApiImport) return sendToServer({ code: importString.trim() });
     let parsedData = null;
     
     try {
@@ -450,11 +477,16 @@ export default function Settings({ user, setUser, darkMode, setDarkMode, textSca
           <div className={`w-full max-w-lg rounded-3xl shadow-2xl p-8 ${theme.cardBg} ${theme.border}`}>
             <h3 className={`text-2xl font-bold mb-2 ${theme.textPrimary}`}>Sincronizar Datos</h3>
             <p className={`text-sm mb-6 ${theme.textSecondary}`}>Pega el código encriptado que te enviaron para fusionar su captura con tu base de datos global.</p>
+            {hasOldPhoneData && (
+              <button type="button" disabled={importing} onClick={() => sendToServer(oldPhoneData)} className="w-full mb-6 py-4 text-white font-bold rounded-xl shadow-md bg-[#367B8A] disabled:opacity-60">
+                {importing ? 'Subiendo…' : `⬆️ Subir lo que tiene este teléfono (${oldPhoneData.clientes.length} clientes, ${oldPhoneData.visitas.length} actividades)`}
+              </button>
+            )}
             <form onSubmit={handleSmartMerge}>
               <textarea required autoFocus value={importString} onChange={e => setImportString(e.target.value)} placeholder="Pega el código aquí..." className={`w-full h-48 p-4 text-[10px] font-mono break-all rounded-xl border-none outline-none focus:ring-2 focus:ring-orange-500 ${theme.inputBg}`} />
               <div className="flex gap-4 mt-6">
                 <button type="button" onClick={() => setShowImportModal(false)} className={`flex-1 py-3 font-bold rounded-xl ${theme.textSecondary}`}>Cancelar</button>
-                <button type="submit" className="flex-1 py-3 text-white font-bold rounded-xl shadow-md bg-orange-500">Fusionar Datos</button>
+                <button type="submit" disabled={importing} className="flex-1 py-3 text-white font-bold rounded-xl shadow-md bg-orange-500 disabled:opacity-60">{importing ? 'Subiendo…' : 'Fusionar Datos'}</button>
               </div>
             </form>
           </div>

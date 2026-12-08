@@ -1,6 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { IconHome, IconUsers, IconSettings, IconChart, IconPlus } from './Icons';
 import { getInitials } from './utils';
+import { api, apiMode, getToken, setToken, sessionUser } from './api';
+import { SyncEngine } from './sync';
 
 import Login from './views/Login';
 import Settings from './views/Settings';
@@ -16,41 +18,116 @@ const safeGetLocal = (key, fallback) => {
     if (Array.isArray(fallback) && !Array.isArray(parsed)) return fallback;
     return parsed;
   } catch(e) {
-    localStorage.removeItem(key);
+    try { localStorage.removeItem(key); } catch(_) { /* sin almacenamiento */ }
     return fallback;
   }
 };
 
+// Con servidor, la copia local (para abrir sin señal) va en llaves aparte: los datos viejos
+// del teléfono (app_*) se quedan intactos para poder subirlos desde Ajustes.
+const K = apiMode ? 'srv_' : 'app_';
+
 const loadVendors = () => {
-  const saved = safeGetLocal('app_vendors', []);
+  const saved = safeGetLocal(K + 'vendors', []);
   if (saved.length === 0) return []; 
   return saved.map(v => ({ 
     ...v, 
-    password: v.password || '123', 
+    password: apiMode ? v.password : (v.password || '123'), 
     isActive: v.isActive !== false 
   }));
 };
 
 export default function App() {
-  const [user, setUser] = useState(() => safeGetLocal('app_user', null));
-  const [clients, setClients] = useState(() => safeGetLocal('app_clients', []));
-  const [visits, setVisits] = useState(() => safeGetLocal('app_visits', []));
+  const [user, setUserRaw] = useState(() => (apiMode && !getToken()) ? null : safeGetLocal(K + 'user', null));
+  const [clients, setClientsRaw] = useState(() => safeGetLocal(K + 'clients', []));
+  const [visits, setVisitsRaw] = useState(() => safeGetLocal(K + 'visits', []));
   const [darkMode, setDarkMode] = useState(() => safeGetLocal('app_theme', false));
-  const [vendors, setVendors] = useState(loadVendors);
+  const [vendors, setVendorsRaw] = useState(loadVendors);
   
   // ---> NUEVO: ESTADO PARA EL ESCALADO DE TEXTO <---
   const [textScale, setTextScale] = useState(() => safeGetLocal('app_text_scale', 1));
 
-  useEffect(() => { localStorage.setItem('app_visits', JSON.stringify(visits || [])); }, [visits]);
-  useEffect(() => { localStorage.setItem('app_clients', JSON.stringify(clients || [])); }, [clients]);
+  // ---> SERVIDOR: perfiles para la pantalla de inicio y estado de la sincronización <---
+  const [profiles, setProfiles] = useState(() => safeGetLocal('srv_profiles', []));
+  const [setupNeeded, setSetupNeeded] = useState(false);
+  const [syncStatus, setSyncStatus] = useState({ pending: 0, offline: false });
+
+  const engineRef = useRef(null);
+  if (apiMode && !engineRef.current) {
+    engineRef.current = new SyncEngine(
+      { client: clients, visit: visits, vendor: vendors },
+      { client: setClientsRaw, visit: setVisitsRaw, vendor: setVendorsRaw },
+      setSyncStatus,
+      () => { setToken(null); setUserRaw(null); alert("Tu sesión expiró. Vuelve a entrar."); }
+    );
+  }
+  const engine = engineRef.current;
+
+  const { setClients, setVisits, setVendors } = useMemo(() => apiMode ? {
+    setClients: (v) => engine.set('client', v),
+    setVisits: (v) => engine.set('visit', v),
+    setVendors: (v) => engine.set('vendor', v),
+  } : { setClients: setClientsRaw, setVisits: setVisitsRaw, setVendors: setVendorsRaw }, [engine]);
+
+  const setUser = (u) => {
+    if (apiMode && !u) {
+      if (engine.pending > 0 && !window.confirm(`Hay ${engine.pending} cambio(s) que todavía no llegan al servidor (falta señal). Si sales ahora se perderán. ¿Salir de todos modos?`)) return;
+      engine.clearQueue();
+      setToken(null);
+    }
+    setUserRaw(u);
+  };
+
+  useEffect(() => { localStorage.setItem(K + 'visits', JSON.stringify(visits || [])); }, [visits]);
+  useEffect(() => { localStorage.setItem(K + 'clients', JSON.stringify(clients || [])); }, [clients]);
   useEffect(() => { localStorage.setItem('app_theme', JSON.stringify(darkMode)); }, [darkMode]);
-  useEffect(() => { localStorage.setItem('app_vendors', JSON.stringify(vendors || [])); }, [vendors]);
+  useEffect(() => { localStorage.setItem(K + 'vendors', JSON.stringify(vendors || [])); }, [vendors]);
   useEffect(() => { localStorage.setItem('app_text_scale', JSON.stringify(textScale)); }, [textScale]);
   
   useEffect(() => { 
-    if (user) localStorage.setItem('app_user', JSON.stringify(user)); 
-    else localStorage.removeItem('app_user'); 
+    if (user) localStorage.setItem(K + 'user', JSON.stringify(user)); 
+    else localStorage.removeItem(K + 'user'); 
   }, [user]);
+
+  // ---> SERVIDOR: cargar perfiles (sin sesión) o los datos (con sesión), y refrescar seguido <---
+  const refreshFromServer = async () => {
+    try {
+      const me = await engine.refresh();
+      if (me) setUserRaw(sessionUser(me));
+    } catch (e) { /* sin señal: seguimos con la copia local */ }
+  };
+
+  useEffect(() => {
+    if (!apiMode) return;
+    if (!user) {
+      api('GET', '/auth/profiles').then((r) => {
+        setProfiles(r.profiles); setSetupNeeded(r.setupNeeded);
+        localStorage.setItem('srv_profiles', JSON.stringify(r.profiles));
+      }).catch(() => { /* sin señal: usamos los perfiles guardados */ });
+      return;
+    }
+    refreshFromServer();
+    const onVisible = () => { if (document.visibilityState === 'visible') refreshFromServer(); };
+    const onOnline = () => engine.run();
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', onOnline);
+    const timer = setInterval(refreshFromServer, 60000);
+    return () => { document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('online', onOnline); clearInterval(timer); };
+  }, [user?.id]);
+
+  const startSession = async (res) => {
+    setToken(res.token);
+    engine.clearQueue();
+    await refreshFromServer();
+    setUserRaw(sessionUser(res.user));
+  };
+  const handleApiLogin = async (userId, password) => startSession(await api('POST', '/auth/login', { userId, password }));
+  const handleApiSetup = async (form) => startSession(await api('POST', '/auth/setup', form));
+  const handleApiImport = async (payload) => {
+    const stats = await api('POST', '/import', payload);
+    await refreshFromServer();
+    return stats;
+  };
 
   // ---> NUEVO: MAGIA DE ESCALADO GLOBAL <---
   // Esto ajusta la medida 'rem' raíz, haciendo que todo Tailwind crezca o se encoja proporcionalmente
@@ -78,7 +155,9 @@ export default function App() {
   };
 
   if (!user) return (
-    <Login setUser={setUser} darkMode={darkMode} theme={theme} vendors={vendors} setVendors={setVendors} setClients={setClients} setVisits={setVisits} />
+    apiMode
+      ? <Login setUser={setUser} darkMode={darkMode} theme={theme} vendors={profiles} setVendors={() => {}} setClients={() => {}} setVisits={() => {}} apiMode setupNeeded={setupNeeded} onApiLogin={handleApiLogin} onApiSetup={handleApiSetup} />
+      : <Login setUser={setUser} darkMode={darkMode} theme={theme} vendors={vendors} setVendors={setVendors} setClients={setClients} setVisits={setVisits} />
   );
 
   return (
@@ -122,6 +201,11 @@ export default function App() {
                  </button>
                )}
              </div>
+             {apiMode && (syncStatus.pending > 0 || syncStatus.offline) && (
+               <div title="Cambios guardados en el teléfono que esperan señal para llegar al servidor" className={`px-3 py-1.5 rounded-full text-[11px] font-bold shadow ${syncStatus.offline ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'}`}>
+                 {syncStatus.offline ? `Sin señal · ${syncStatus.pending} por enviar` : `Enviando ${syncStatus.pending}…`}
+               </div>
+             )}
              <div onClick={() => navigateTo('settings')} className={`w-10 h-10 md:w-12 md:h-12 rounded-full flex items-center justify-center font-bold text-lg md:text-xl text-white shadow-xl cursor-pointer transition-transform hover:scale-105 bg-[#367B8A] border-2 border-white dark:border-gray-800`} title={`${user?.name} - Ajustes`}>
                {user?.initials || getInitials(user?.name)}
              </div>
@@ -145,7 +229,7 @@ export default function App() {
           {activeTab === 'metrics' && <Metrics visits={visits || []} clients={clients || []} user={user} theme={theme} darkMode={darkMode} vendors={vendors || []} />}
           
           {/* PASAMOS textScale y setTextScale A LOS AJUSTES */}
-          {activeTab === 'settings' && <Settings user={user} setUser={setUser} darkMode={darkMode} setDarkMode={setDarkMode} textScale={textScale} setTextScale={setTextScale} clients={clients || []} setClients={setClients} visits={visits || []} setVisits={setVisits} vendors={vendors || []} setVendors={setVendors} theme={theme} />}
+          {activeTab === 'settings' && <Settings user={user} setUser={setUser} darkMode={darkMode} setDarkMode={setDarkMode} textScale={textScale} setTextScale={setTextScale} clients={clients || []} setClients={setClients} visits={visits || []} setVisits={setVisits} vendors={vendors || []} setVendors={setVendors} theme={theme} onApiImport={apiMode ? handleApiImport : null} />}
         </main>
       </div>
       <style dangerouslySetInnerHTML={{__html: `.animate-fade-in { animation: fadeIn 0.4s ease-out; } @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } .animate-slide-enter { animation: slideEnter 0.4s ease-out; } @keyframes slideEnter { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } } .scrollbar-hide::-webkit-scrollbar { display: none; }`}} />

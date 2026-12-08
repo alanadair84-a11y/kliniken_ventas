@@ -1,7 +1,24 @@
 import React, { useState } from 'react';
 import { getInitials } from '../utils';
 
-export default function Login({ setUser, darkMode, theme, vendors, setVendors, setClients, setVisits }) {
+export default function Login({ setUser, darkMode, theme, vendors, setVendors, setClients, setVisits, apiMode = false, setupNeeded = false, onApiLogin = null, onApiSetup = null }) {
+  const [busy, setBusy] = useState(false);
+
+  // Con servidor, la contraseña la revisa la API (nunca viaja ni se guarda en el teléfono)
+  const loginWith = async (profile) => {
+    if (!apiMode) {
+      if (verifyPassword(passwordInput, profile.password)) {
+        setUser({ name: profile.fullName, role: profile.role, id: profile.id, initials: profile.initials });
+      } else {
+        setErrorMsg('Contraseña incorrecta');
+      }
+      return;
+    }
+    setBusy(true);
+    try { await onApiLogin(profile.id, passwordInput); }
+    catch (err) { setErrorMsg(err.status === 0 ? 'Sin conexión con el servidor' : (err.message || 'Contraseña incorrecta')); }
+    finally { setBusy(false); }
+  };
   const [selectedProfile, setSelectedProfile] = useState(null);
   const [passwordInput, setPasswordInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -51,10 +68,22 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
     return secureInput === savedPass || inputPass === savedPass;
   };
 
-  const handleInitialSetup = (e) => {
+  const handleInitialSetup = async (e) => {
     e.preventDefault();
     if (!setupForm.name.trim() || !setupForm.lastName.trim() || !setupForm.password.trim()) {
       return alert("Por favor, llena los campos obligatorios.");
+    }
+
+    if (apiMode) {
+      setBusy(true);
+      try {
+        await onApiSetup({
+          name: setupForm.name.trim(), lastName: setupForm.lastName.trim(), phone: setupForm.phone.trim(),
+          initials: setupForm.initials.trim().toUpperCase(), password: setupForm.password,
+        });
+      } catch (err) { alert("❌ " + (err.message || "No se pudo crear la cuenta")); }
+      finally { setBusy(false); }
+      return;
     }
 
     const fullName = `${setupForm.name.trim()} ${setupForm.lastName.trim()}`;
@@ -75,7 +104,7 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
     setUser({ name: newAdmin.fullName, role: newAdmin.role, id: newAdmin.id, initials: newAdmin.initials });
   };
 
-  if (vendors.length === 0) {
+  if (apiMode ? setupNeeded : vendors.length === 0) {
     return (
       <div className={`min-h-[100dvh] flex flex-col justify-center p-6 transition-colors duration-700 ${darkMode ? "bg-[#02050A]" : "bg-gray-100"}`}>
         <div className={`w-full max-w-lg mx-auto p-8 md:p-10 rounded-[2.5rem] shadow-2xl animate-slide-enter ${theme.cardBg} ${theme.border} border-t-4 border-t-[#367B8A]`}>
@@ -96,7 +125,7 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
                 <div><label className={`block text-xs font-bold mb-2 ${theme.textSecondary}`}>Teléfono Móvil</label><input type="tel" value={setupForm.phone} onChange={e => setSetupForm({...setupForm, phone: e.target.value})} className={`w-full p-4 rounded-xl outline-none focus:ring-2 focus:ring-[#367B8A] ${theme.inputBg}`} /></div>
                 <div><label className={`block text-xs font-bold mb-2 ${theme.textSecondary}`}>Siglas (Max 2)</label><input type="text" maxLength="2" placeholder="Ej. AF" value={setupForm.initials} onChange={e => setSetupForm({...setupForm, initials: e.target.value})} className={`w-full p-4 rounded-xl outline-none focus:ring-2 focus:ring-[#367B8A] ${theme.inputBg}`} /></div>
               </div>
-              <div><label className={`block text-xs font-bold mb-2 ${theme.textSecondary}`}>Contraseña Maestra (Se encriptará) *</label><input required type="password" value={setupForm.password} onChange={e => setSetupForm({...setupForm, password: e.target.value})} className={`w-full p-4 rounded-xl outline-none focus:ring-2 focus:ring-[#367B8A] ${theme.inputBg}`} /></div>
+              <div><label className={`block text-xs font-bold mb-2 ${theme.textSecondary}`}>{apiMode ? 'Contraseña (mínimo 6) *' : 'Contraseña Maestra (Se encriptará) *'}</label><input required type="password" value={setupForm.password} onChange={e => setSetupForm({...setupForm, password: e.target.value})} className={`w-full p-4 rounded-xl outline-none focus:ring-2 focus:ring-[#367B8A] ${theme.inputBg}`} /></div>
               <button type="submit" className="w-full py-4 mt-4 bg-[#367B8A] text-white font-black rounded-2xl shadow-lg active:scale-95 transition-transform">Crear Cuenta y Entrar</button>
               <button type="button" onClick={() => setIsSettingUp(false)} className="w-full text-xs font-bold text-gray-400 py-2">Cancelar</button>
             </form>
@@ -109,12 +138,15 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
           ) : (
             <div className="space-y-4 animate-fade-in">
               <button onClick={() => setIsSettingUp(true)} className="w-full py-4 bg-[#367B8A] text-white font-bold rounded-2xl shadow-lg hover:brightness-110 transition-all active:scale-95">Configuración Inicial</button>
+              {!apiMode && <>
               <div className="relative flex items-center py-4">
                 <div className="flex-grow border-t border-gray-300 dark:border-gray-700"></div>
                 <span className="flex-shrink mx-4 text-gray-400 text-[10px] font-bold uppercase tracking-widest">O Sincronizar</span>
                 <div className="flex-grow border-t border-gray-300 dark:border-gray-700"></div>
               </div>
               <button onClick={() => setShowImportArea(true)} className={`w-full py-4 border-2 border-[#367B8A] text-[#367B8A] font-bold rounded-2xl hover:bg-[#367B8A]/5 transition-all`}>Pegar Código del Equipo</button>
+              </>}
+              {apiMode && <p className={`text-xs text-center pt-2 ${theme.textSecondary}`}>Después de entrar podrás subir los datos que ya tienes en tus teléfonos desde Ajustes.</p>}
             </div>
           )}
         </div>
@@ -124,12 +156,7 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
 
   const handleLogin = (e) => {
     e.preventDefault();
-    if (verifyPassword(passwordInput, selectedProfile.password)) {
-      // CORRECCIÓN: Guardamos las iniciales al hacer login
-      setUser({ name: selectedProfile.fullName, role: selectedProfile.role, id: selectedProfile.id, initials: selectedProfile.initials });
-    } else {
-      setErrorMsg('Contraseña incorrecta');
-    }
+    loginWith(selectedProfile);
   };
 
   return (
@@ -147,18 +174,10 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
             <h2 className={`text-2xl font-bold mb-1 text-center ${theme.textPrimary}`}>{deviceOwner.fullName}</h2>
             <p className={`text-sm mb-10 font-medium ${theme.textSecondary}`}>Sesión Guardada</p>
             
-            <form onSubmit={(e) => { 
-              e.preventDefault(); 
-              if(verifyPassword(passwordInput, deviceOwner.password)) {
-                // CORRECCIÓN: Guardamos iniciales en auto-login
-                setUser({name: deviceOwner.fullName, role: deviceOwner.role, id: deviceOwner.id, initials: deviceOwner.initials});
-              } else {
-                setErrorMsg('Contraseña incorrecta');
-              }
-            }} className="w-full space-y-5">
+            <form onSubmit={(e) => { e.preventDefault(); loginWith(deviceOwner); }} className="w-full space-y-5">
                <input type="password" placeholder="Contraseña" value={passwordInput} onChange={e => {setPasswordInput(e.target.value); setErrorMsg('');}} className={`w-full p-5 text-center text-2xl rounded-2xl outline-none focus:ring-2 focus:ring-[#367B8A] shadow-sm ${theme.inputBg}`} />
                {errorMsg && <p className="text-red-500 text-xs text-center font-bold">{errorMsg}</p>}
-               <button type="submit" className="w-full py-4 bg-[#367B8A] text-white font-bold rounded-2xl shadow-lg active:scale-95 transition-all">Entrar</button>
+               <button type="submit" disabled={busy} className="w-full py-4 bg-[#367B8A] text-white font-bold rounded-2xl shadow-lg active:scale-95 transition-all disabled:opacity-60">{busy ? 'Entrando…' : 'Entrar'}</button>
             </form>
             <button onClick={() => setSelectedProfile('admin_mode')} className="mt-12 text-[11px] font-bold uppercase tracking-widest text-gray-400 hover:text-[#367B8A] transition-colors">Cambiar de usuario</button>
           </div>
@@ -206,7 +225,7 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
               <form onSubmit={handleLogin} className="space-y-6">
                  <input type="password" autoFocus value={passwordInput} onChange={e => {setPasswordInput(e.target.value); setErrorMsg('');}} placeholder="Contraseña" className={`w-full p-5 text-center text-2xl rounded-2xl outline-none focus:ring-2 focus:ring-[#367B8A] shadow-sm ${theme.inputBg}`} />
                  {errorMsg && <p className="text-red-500 text-xs text-center font-bold">{errorMsg}</p>}
-                 <button type="submit" className="w-full py-4 bg-[#367B8A] text-white font-bold rounded-2xl shadow-lg active:scale-95 transition-all">Iniciar Sesión</button>
+                 <button type="submit" disabled={busy} className="w-full py-4 bg-[#367B8A] text-white font-bold rounded-2xl shadow-lg active:scale-95 transition-all disabled:opacity-60">{busy ? 'Entrando…' : 'Iniciar Sesión'}</button>
               </form>
            </div>
         )}

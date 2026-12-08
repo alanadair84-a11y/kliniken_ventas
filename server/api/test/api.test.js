@@ -1,0 +1,97 @@
+// Prueba de punta a punta contra una base de prueba (PGDATABASE apunta a una base desechable)
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildApp, legacyPassword } from '../src/app.js';
+import { pool } from '../src/db.js';
+
+let app;
+let token;
+const call = async (method, url, payload, tk = token) => {
+  const res = await app.inject({ method, url, payload, headers: tk ? { authorization: `Bearer ${tk}` } : {} });
+  return { status: res.statusCode, body: res.json() };
+};
+const legacyCode = (obj) => Buffer.from(encodeURIComponent(JSON.stringify(obj)), 'latin1').toString('base64');
+
+before(async () => {
+  const db = process.env.PGDATABASE || '';
+  if (!db || db === 'kliniken_crm') throw new Error('Las pruebas borran datos: usa PGDATABASE con una base desechable, nunca kliniken_crm');
+  app = buildApp({ logger: false });
+  await pool.query('TRUNCATE users, clients, activities, client_phones, client_edits RESTART IDENTITY CASCADE');
+});
+after(async () => { await app.close(); await pool.end(); });
+
+test('legacyPassword decodifica el formato de la app', () => {
+  const enc = Buffer.from(encodeURIComponent('Contraseña1'), 'latin1').toString('base64');
+  assert.equal(legacyPassword(enc), 'Contraseña1');
+  assert.equal(legacyPassword(undefined), '123');
+});
+
+test('primer administrador, login y bloqueo de un segundo setup', async () => {
+  let r = await call('GET', '/auth/profiles', null, null);
+  assert.equal(r.body.setupNeeded, true);
+  r = await call('POST', '/auth/setup', { name: 'Alan', lastName: 'Fernández', password: 'secreto1' }, null);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.user.role, 'Administrador');
+  r = await call('POST', '/auth/setup', { name: 'Otro', password: 'secreto1' }, null);
+  assert.equal(r.status, 409);
+  r = await call('POST', '/auth/login', { userId: 1, password: 'mala' }, null);
+  assert.equal(r.status, 401);
+  r = await call('POST', '/auth/login', { userId: 1, password: 'secreto1' }, null);
+  assert.equal(r.status, 200);
+  token = r.body.token;
+  r = await call('GET', '/bootstrap', null, null);
+  assert.equal(r.status, 401);
+});
+
+test('clientes y visitas con la forma de la app', async () => {
+  let r = await call('POST', '/clients', { name: 'Clínica Sol', phones: ['55 1234 5678', ''], addressStreetName: 'Reforma', addressExtNum: '10', addressNeighborhood: 'Centro', lat: 19.43, lng: -99.13 });
+  assert.equal(r.status, 200);
+  const client = r.body;
+  assert.deepEqual(client.phones, ['55 1234 5678']);
+  assert.equal(client.vendorId, 1);
+  assert.equal(client.vendor, 'Alan Fernández');
+  assert.equal(client.lat, 19.43);
+
+  r = await call('PUT', `/clients/${client.id}`, { ...client, addressCity: 'CDMX', editHistory: [{ date: new Date().toISOString(), editorId: 1, editorName: 'Alan Fernández', details: ['Ciudad: de "" a "CDMX"'] }] });
+  assert.equal(r.body.addressCity, 'CDMX');
+  assert.equal(r.body.editHistory.length, 1);
+  r = await call('PUT', `/clients/${client.id}`, r.body); // reenviar el mismo historial no lo duplica
+  assert.equal(r.body.editHistory.length, 1);
+
+  r = await call('POST', '/visits', { clientId: client.id, type: 'visit', date: '2026-12-10', time: '09:30', notes: 'Primera', objective: 'Demo' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.time, '09:30');
+  assert.equal(r.body.date, '2026-12-10');
+  assert.equal(r.body.vendor, 'Alan Fernández');
+  assert.equal(r.body.details.objective, 'Demo');
+  r = await call('PUT', `/visits/${r.body.id}`, { ...r.body, status: 'completed', closingLocation: { lat: 19.4, lng: -99.1 } });
+  assert.equal(r.body.status, 'completed');
+  assert.deepEqual(r.body.closingLocation, { lat: 19.4, lng: -99.1 });
+});
+
+test('importar el código de sincronización de la app sin duplicar', async () => {
+  const pass = Buffer.from(encodeURIComponent('vende123'), 'latin1').toString('base64');
+  const data = {
+    vendedores: [{ id: 1700000000001, name: 'Ana', lastName: 'López', fullName: 'Ana López', role: 'Vendedor', password: pass, isActive: true, managerId: 1700000000002 },
+                 { id: 1700000000002, name: 'Beto', lastName: 'Ruiz', fullName: 'Beto Ruiz', role: 'Jefe de Equipo', password: pass }],
+    clientes: [{ id: 1700000000100, name: 'Hospital Norte', phones: ['8112345678'], vendorId: 1700000000001, editHistory: [] }],
+    visitas: [{ id: 1700000000200, clientId: 1700000000100, vendorId: 1700000000001, vendor: 'Ana López', type: 'call', date: '2026-12-11', time: '10:00', status: 'scheduled', notes: 'x' },
+              { id: 1700000000201, clientId: 999, type: 'call', date: '2026-12-11' }],
+  };
+  let r = await call('POST', '/import', { code: legacyCode(data) });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { vendors: 2, clients: 1, visits: 1, skipped: 1 });
+  r = await call('POST', '/import', { code: legacyCode(data) });
+  assert.equal(r.body.vendors + r.body.clients + r.body.visits, 0);
+
+  const b = await call('GET', '/bootstrap');
+  const ana = b.body.vendors.find((v) => v.fullName === 'Ana López');
+  const beto = b.body.vendors.find((v) => v.fullName === 'Beto Ruiz');
+  assert.equal(ana.managerId, beto.id);
+  assert.equal(b.body.clients.find((c) => c.name === 'Hospital Norte').vendorId, ana.id);
+  r = await call('POST', '/auth/login', { userId: ana.id, password: 'vende123' }, null);
+  assert.equal(r.status, 200, 'la contraseña vieja sigue sirviendo');
+  const anaToken = r.body.token;
+  r = await call('POST', '/import', { code: legacyCode(data) }, anaToken);
+  assert.equal(r.status, 403, 'un vendedor no puede importar');
+});

@@ -1,0 +1,17 @@
+[Unit]
+Description=API de Kliniken CRM
+After=network.target postgresql-12.service
+
+[Service]
+Type=simple
+User=kliniken
+WorkingDirectory=/opt/kliniken/server/api
+ExecStart=/usr/bin/node --env-file=.env src/index.js
+Restart=always
+RestartSec=5
+# Límite de memoria para no quitarle RAM a Odoo
+MemoryMax=200M
+Environment=NODE_ENV=production NODE_OPTIONS=--max-old-space-size=128
+
+[Install]
+WantedBy=multi-user.target
