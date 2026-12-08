@@ -5,7 +5,9 @@
   "type": "module",
   "description": "API que conecta la app Kliniken con la base PostgreSQL kliniken_crm",
   "main": "src/index.js",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node --env-file=.env src/index.js",
     "test": "node --test test/*.test.js"
@@ -16,5 +18,8 @@
     "bcryptjs": "^3.0.0",
     "fastify": "^5.0.0",
     "pg": "^8.13.0"
+  },
+  "overrides": {
+    "light-my-request": "6.6.0"
   }
 }
