@@ -191,6 +191,12 @@ export default function Login({ setUser, darkMode, theme, vendors, setVendors, s
              </div>
             <h2 className={`text-xs font-black uppercase tracking-[0.2em] mb-6 text-center ${theme.textSecondary}`}>Seleccionar Perfil</h2>
             <div className="space-y-4 max-h-[50vh] overflow-y-auto pr-2 scrollbar-hide">
+              {apiMode && vendors.length === 0 && (
+                <div className={`text-center text-sm p-4 rounded-2xl ${darkMode ? "bg-gray-800" : "bg-gray-50"} ${theme.textSecondary}`}>
+                  No se pudo conectar con el servidor. Revisa tu conexión a internet.
+                  <button onClick={() => window.location.reload()} className="block mx-auto mt-3 px-4 py-2 rounded-xl font-bold text-white bg-[#367B8A]">Reintentar</button>
+                </div>
+              )}
               {vendors.filter(v => v.isActive !== false).map(v => {
                 const isAdmin = v.role === 'Administrador';
                 const roleColor = isAdmin ? "text-[#367B8A]" : v.role === 'Jefe de Equipo' ? "text-purple-500" : "text-gray-400";

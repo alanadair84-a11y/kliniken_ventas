@@ -41,3 +41,52 @@ export const getInitials = (fullName, manualInitials) => {
   
   return (first + second).toUpperCase();
 };
+// ---------- UBICACIÓN ----------
+// Intenta primero con GPS preciso (puede tardar más de 7 s dentro de un edificio) y, si no llega,
+// acepta la ubicación aproximada del teléfono (wifi / antenas) que suele estar lista al instante.
+// Devuelve { lat, lng, accuracy } o { error: 'motivo en español' }.
+const geoErrorText = (err) => {
+  if (!window.isSecureContext) return 'la página no está en https';
+  if (!err) return 'este navegador no da ubicación';
+  if (err.code === 1) return 'permiso de ubicación negado para este sitio';
+  if (err.code === 2) return 'el teléfono no pudo obtener la ubicación (¿GPS apagado?)';
+  if (err.code === 3) return 'la ubicación tardó demasiado';
+  return err.message || 'error desconocido';
+};
+
+const askPosition = (options) => new Promise((resolve, reject) => {
+  navigator.geolocation.getCurrentPosition(resolve, reject, options);
+});
+
+export const getCurrentLocation = async () => {
+  if (!navigator.geolocation || !window.isSecureContext) return { error: geoErrorText(null) };
+  let lastError = null;
+  const attempts = [
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },   // GPS preciso
+    { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }, // aproximada / última conocida
+  ];
+  for (const options of attempts) {
+    try {
+      const pos = await askPosition(options);
+      return { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: Math.round(pos.coords.accuracy || 0) };
+    } catch (err) {
+      lastError = err;
+      if (err && err.code === 1) break; // sin permiso: no tiene caso reintentar
+    }
+  }
+  return { error: geoErrorText(lastError) };
+};
+
+// Empieza a escuchar el GPS en cuanto se abre una visita, para que al cerrarla ya haya posición.
+// Devuelve una función para detenerlo. onFix recibe { lat, lng, accuracy, at } o { error }.
+export const watchLocation = (onFix) => {
+  if (!navigator.geolocation || !window.isSecureContext) { onFix({ error: geoErrorText(null) }); return () => {}; }
+  const id = navigator.geolocation.watchPosition(
+    (pos) => onFix({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: Math.round(pos.coords.accuracy || 0), at: Date.now() }),
+    (err) => onFix({ error: geoErrorText(err) }),
+    { enableHighAccuracy: true, maximumAge: 30000, timeout: 60000 }
+  );
+  return () => navigator.geolocation.clearWatch(id);
+};
+
+export const mapsLink = (lat, lng) => `https://maps.google.com/?q=${lat},${lng}`;

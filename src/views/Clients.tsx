@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { IconPlus, IconPhone, IconChevronRight, IconEdit, IconWhatsApp, IconMail, IconMapPin, IconLock } from '../Icons';
-import { buildMapQuery, getWaUrl, sanitizeInput, getInitials } from '../utils';
+import { buildMapQuery, getWaUrl, sanitizeInput, getInitials, getCurrentLocation } from '../utils';
 
 export default function Clients(props) {
   // NUEVO: Recibimos navParams de la App
@@ -164,11 +164,10 @@ export default function Clients(props) {
 
   const handleAutoLocate = (isEditing = false) => {
     setIsLocating(true);
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          const lat = pos.coords.latitude;
-          const lng = pos.coords.longitude;
+    getCurrentLocation().then(async (loc) => {
+          if (loc.error) { alert("⚠️ No se pudo obtener la ubicación: " + loc.error); setIsLocating(false); return; }
+          const lat = loc.lat;
+          const lng = loc.lng;
           try {
             const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`);
             const data = await response.json();
@@ -187,13 +186,7 @@ export default function Clients(props) {
             else setNewClientForm(prev => ({ ...prev, lat, lng }));
           }
           setIsLocating(false);
-        },
-        () => { alert("⚠️ Revisa permisos de GPS."); setIsLocating(false); },
-        { enableHighAccuracy: true, timeout: 10000 }
-      );
-    } else {
-      alert("Tu navegador no soporta geolocalización."); setIsLocating(false);
-    }
+    });
   };
 
   const getGoogleMapsUrl = (client) => {
