@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { IconPlus, IconChevronRight, IconCalendar, IconMapPin, IconPhone, IconWhatsApp } from '../Icons';
-import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, mapsLink } from '../utils';
+import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, watchLocation, mapsLink } from '../utils';
 
 const IconTask = ({ size = 24 }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -85,6 +85,9 @@ export default function Agenda(props) {
   const [activityFilter, setActivityFilter] = useState('all');
   const [vendorFilter, setVendorFilter] = useState('all');
   const [selectedVisit, setSelectedVisit] = useState(null);
+  // ---> UBICACIÓN ANTICIPADA: al abrir una visita empezamos a pedir el GPS; al cerrarla ya está lista <---
+  const lastFixRef = useRef(null);
+  const [gpsState, setGpsState] = useState(null);
   const [showCalendarModal, setShowCalendarModal] = useState(false);
 
   const [editedNotes, setEditedNotes] = useState('');
@@ -177,6 +180,20 @@ export default function Agenda(props) {
     if (needsUpdate) setVisits(autoUpdatedVisits);
   }, [visits, activeTab, setVisits]);
 
+  const watchingVisit = activeTab === 'visit-detail' && selectedVisit?.type === 'visit' && selectedVisit?.status === 'scheduled';
+  useEffect(() => {
+    if (!watchingVisit) return;
+    lastFixRef.current = null; setGpsState('buscando');
+    const stop = watchLocation((fix) => {
+      if (fix.error) { if (!lastFixRef.current?.lat) { lastFixRef.current = fix; setGpsState('error'); } return; }
+      // Nos quedamos con la más precisa de las recientes
+      const prev = lastFixRef.current;
+      if (!prev?.lat || fix.accuracy <= prev.accuracy || Date.now() - prev.at > 60000) lastFixRef.current = fix;
+      setGpsState(`±${lastFixRef.current.accuracy} m`);
+    });
+    return stop;
+  }, [watchingVisit, selectedVisit?.id]);
+
   const changeDate = (days) => {
     const newDate = new Date(currentDate); 
     newDate.setDate(newDate.getDate() + days);
@@ -265,7 +282,8 @@ export default function Agenda(props) {
        }
     }
     if ((newStatus === 'completed' || newStatus === 'missed') && selectedVisit.type === 'visit') {
-      getCurrentLocation().then((loc) => {
+      const fresh = lastFixRef.current?.lat && Date.now() - lastFixRef.current.at < 120000 ? lastFixRef.current : null;
+      (fresh ? Promise.resolve(fresh) : getCurrentLocation()).then((loc) => {
         if (loc.error) {
           finalizeUpdate(newStatus, finalNotes + `\n⚠️ (Sin GPS: ${loc.error})`);
         } else {
@@ -424,6 +442,13 @@ export default function Agenda(props) {
                       </div>
                       <textarea rows="3" value={nextStepNotes} onChange={e => setNextStepNotes(e.target.value)} placeholder="Detalla el próximo paso..." className={`w-full p-3 rounded-xl outline-none resize-none focus:ring-2 focus:ring-[#367B8A] ${theme.cardBg} border ${theme.border}`}></textarea>
                     </div>
+                    {watchingVisit && (
+                      <p className={`mt-6 text-xs font-bold ${gpsState === 'error' ? 'text-amber-600' : theme.textSecondary}`}>
+                        {gpsState === 'buscando' && '📍 Buscando tu ubicación…'}
+                        {gpsState === 'error' && `📍 Sin ubicación todavía: ${lastFixRef.current?.error || ''}`}
+                        {gpsState && gpsState.startsWith('±') && `📍 Ubicación lista (${gpsState})`}
+                      </p>
+                    )}
                     <div className="flex flex-col md:flex-row gap-4 mt-8">
                       <button disabled={loadingAction !== null || editedNotes.trim() === ''} onClick={() => handleUpdateVisitStatus('completed')} className={`flex-1 text-white font-bold py-4 rounded-xl shadow-md transition-all active:scale-95 ${loadingAction === 'completed' ? 'bg-green-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-500'} ${editedNotes.trim() === '' ? 'opacity-50 cursor-not-allowed' : ''}`}>✔ Completar Éxito</button>
                       <button disabled={loadingAction !== null} onClick={() => handleUpdateVisitStatus('missed')} className={`flex-1 font-bold py-4 rounded-xl transition-all active:scale-95 ${darkMode ? "text-red-400 bg-red-900/20 border border-red-900/50" : "text-[#DC2626] bg-red-50 border border-red-100"} ${loadingAction === 'missed' ? 'opacity-50 cursor-not-allowed' : 'hover:bg-red-100'}`}>✖ No Atendida / Perdida</button>

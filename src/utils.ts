@@ -77,4 +77,16 @@ export const getCurrentLocation = async () => {
   return { error: geoErrorText(lastError) };
 };
 
+// Empieza a escuchar el GPS en cuanto se abre una visita, para que al cerrarla ya haya posición.
+// Devuelve una función para detenerlo. onFix recibe { lat, lng, accuracy, at } o { error }.
+export const watchLocation = (onFix) => {
+  if (!navigator.geolocation || !window.isSecureContext) { onFix({ error: geoErrorText(null) }); return () => {}; }
+  const id = navigator.geolocation.watchPosition(
+    (pos) => onFix({ lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: Math.round(pos.coords.accuracy || 0), at: Date.now() }),
+    (err) => onFix({ error: geoErrorText(err) }),
+    { enableHighAccuracy: true, maximumAge: 30000, timeout: 60000 }
+  );
+  return () => navigator.geolocation.clearWatch(id);
+};
+
 export const mapsLink = (lat, lng) => `https://maps.google.com/?q=${lat},${lng}`;
