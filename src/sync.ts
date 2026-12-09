@@ -68,6 +68,8 @@ export class SyncEngine {
       if (r !== o[field]) patch[field] = r;
     };
     fix('id', kind);
+    // Recordamos el id que tenía en el teléfono: una pantalla abierta puede seguir usándolo un rato
+    if (patch.id !== undefined && o._localId === undefined) patch._localId = o.id;
     if (kind === 'client') {
       fix('vendorId', 'vendor'); fix('transferStatusId', 'vendor');
       if (Array.isArray(o.editHistory) && o.editHistory.some((e: any) => this.resolve('vendor', e?.editorId) !== e?.editorId)) {
@@ -143,7 +145,7 @@ export class SyncEngine {
 
   // Prepara el cuerpo para la API: sin el id local y con referencias ya traducidas
   private body(kind: Kind, o: any) {
-    const { id, ...rest } = this.normalizeOne(kind, o);
+    const { id, _localId, ...rest } = this.normalizeOne(kind, o);
     return rest;
   }
 

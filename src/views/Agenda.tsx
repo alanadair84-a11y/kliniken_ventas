@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { IconPlus, IconChevronRight, IconCalendar, IconMapPin, IconPhone, IconWhatsApp } from '../Icons';
-import { sanitizeInput, getRelativeDateStr, getWaUrl } from '../utils';
+import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, mapsLink } from '../utils';
 
 const IconTask = ({ size = 24 }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -229,8 +229,10 @@ export default function Agenda(props) {
     const newHistoryNotes = selectedVisit.notes ? `${selectedVisit.notes}\n\n---\n${fullEntry}` : fullEntry;
     const todayFormatted = new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, '0') + "-" + String(new Date().getDate()).padStart(2, '0');
 
-    let updatedVisits = safeVisits.map(v => 
-      v.id === selectedVisit.id ? { ...v, status: newStatus, notes: newHistoryNotes, date: todayFormatted, closingLocation: locationData || v.closingLocation } : v
+    // Con la lista más reciente (la ubicación puede tardar varios segundos y mientras tanto pudo actualizarse)
+    setVisits((current) => {
+    let updatedVisits = (current || []).map(v => 
+      (v.id === selectedVisit.id || v._localId === selectedVisit.id) ? { ...v, status: newStatus, notes: newHistoryNotes, date: todayFormatted, closingLocation: locationData || v.closingLocation } : v
     );
 
     if (newStatus === 'completed' && nextStepDate && nextStepNotes.trim() !== '') {
@@ -243,7 +245,9 @@ export default function Agenda(props) {
       };
       updatedVisits = [nextActivity, ...updatedVisits];
     }
-    setVisits(updatedVisits); setLoadingAction(null); navigateTo('home'); 
+    return updatedVisits;
+    });
+    setLoadingAction(null); navigateTo('home'); 
   };
 
   const handleUpdateVisitStatus = (newStatus) => {
@@ -261,12 +265,14 @@ export default function Agenda(props) {
        }
     }
     if ((newStatus === 'completed' || newStatus === 'missed') && selectedVisit.type === 'visit') {
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => finalizeUpdate(newStatus, finalNotes, { lat: pos.coords.latitude, lng: pos.coords.longitude }),
-          () => finalizeUpdate(newStatus, finalNotes + "\n⚠️ (Sin GPS)"), { enableHighAccuracy: true, timeout: 7000 }
-        );
-      } else { finalizeUpdate(newStatus, finalNotes + "\n⚠️ (Sin GPS)"); }
+      getCurrentLocation().then((loc) => {
+        if (loc.error) {
+          finalizeUpdate(newStatus, finalNotes + `\n⚠️ (Sin GPS: ${loc.error})`);
+        } else {
+          const where = `\n📍 Ubicación de cierre (±${loc.accuracy} m): ${mapsLink(loc.lat.toFixed(6), loc.lng.toFixed(6))}`;
+          finalizeUpdate(newStatus, finalNotes + where, { lat: loc.lat, lng: loc.lng });
+        }
+      });
     } else { finalizeUpdate(newStatus, finalNotes); }
   };
 
