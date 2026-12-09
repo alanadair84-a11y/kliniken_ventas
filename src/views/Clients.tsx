@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { IconPlus, IconPhone, IconChevronRight, IconEdit, IconWhatsApp, IconMail, IconMapPin, IconLock } from '../Icons';
-import { buildMapQuery, getWaUrl, sanitizeInput, getInitials, getCurrentLocation } from '../utils';
+import { clientMapsUrl, clientMapsEmbedUrl, getWaUrl, sanitizeInput, getInitials, getCurrentLocation } from '../utils';
 
 export default function Clients(props) {
   // NUEVO: Recibimos navParams de la App
@@ -177,7 +177,7 @@ export default function Clients(props) {
               addressExtNum: data.address?.house_number || '',
               addressNeighborhood: data.address?.neighbourhood || data.address?.suburb || '',
               addressZipCode: data.address?.postcode || '',
-              addressCity: data.address?.city || data.address?.town || 'Aguascalientes'
+              addressCity: data.address?.city || data.address?.town || data.address?.village || data.address?.municipality || data.address?.county || ''
             };
             if (isEditing) setEditClientForm(prev => ({ ...prev, ...locationData }));
             else setNewClientForm(prev => ({ ...prev, ...locationData }));
@@ -189,15 +189,9 @@ export default function Clients(props) {
     });
   };
 
-  const getGoogleMapsUrl = (client) => {
-    const query = `${client.addressStreetName || ''} ${client.addressExtNum || ''} ${client.addressNeighborhood || ''} ${client.addressCity || ''}`.trim();
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
-  };
+  const getGoogleMapsUrl = (client) => clientMapsUrl(client);
 
-  const getGoogleMapsEmbedUrl = (client) => {
-    const query = `${client.addressStreetName || ''} ${client.addressExtNum || ''} ${client.addressNeighborhood || ''} ${client.addressCity || ''}`.trim();
-    return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&output=embed`;
-  };
+  const getGoogleMapsEmbedUrl = (client) => clientMapsEmbedUrl(client);
 
   if (activeTab === 'client-detail' && selectedClient) {
     const ownerObj = vendors.find(v => v.id === selectedClient.vendorId);

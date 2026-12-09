@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { IconPlus, IconChevronRight, IconCalendar, IconMapPin, IconPhone, IconWhatsApp } from '../Icons';
-import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, watchLocation, mapsLink } from '../utils';
+import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, watchLocation, mapsLink, clientMapsUrl, buildMapQuery } from '../utils';
 
 const IconTask = ({ size = 24 }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -402,8 +402,8 @@ export default function Agenda(props) {
                           {clientObj.phones?.[0] && (
                             <><a href={`tel:${clientObj.phones[0]}`} className="p-3 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-100 transition-colors shadow-sm"><IconPhone size={20}/></a><a href={getWaUrl(clientObj.phones[0])} target="_blank" rel="noreferrer" className="p-3 bg-green-50 text-green-600 rounded-xl hover:bg-green-100 transition-colors shadow-sm"><IconWhatsApp size={20}/></a></>
                           )}
-                          {clientObj.addressStreetName && (
-                            <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${clientObj.addressStreetName} ${clientObj.addressExtNum||''} ${clientObj.addressCity||''}`)}`} target="_blank" rel="noreferrer" className="p-3 bg-orange-50 text-orange-600 rounded-xl hover:bg-orange-100 transition-colors shadow-sm"><IconMapPin size={20}/></a>
+                          {buildMapQuery(clientObj) && (
+                            <a href={clientMapsUrl(clientObj)} target="_blank" rel="noreferrer" className="p-3 bg-orange-50 text-orange-600 rounded-xl hover:bg-orange-100 transition-colors shadow-sm"><IconMapPin size={20}/></a>
                           )}
                         </div>
                      )}
@@ -503,7 +503,7 @@ export default function Agenda(props) {
                       </div>
                       <div className="flex gap-3 mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 flex-shrink-0">
                         {clientObj?.phones?.[0] && (<><a href={`tel:${clientObj.phones[0]}`} className="p-2 bg-blue-50 text-blue-600 rounded-lg hover:bg-blue-100 transition-colors"><IconPhone size={16}/></a><a href={getWaUrl(clientObj.phones[0])} target="_blank" rel="noreferrer" className="p-2 bg-green-50 text-green-600 rounded-lg hover:bg-green-100 transition-colors"><IconWhatsApp size={16}/></a></>)}
-                        {clientObj?.addressStreetName && (<a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(clientObj.addressStreetName)}`} target="_blank" rel="noreferrer" className="p-2 bg-orange-50 text-orange-600 rounded-lg hover:bg-orange-100 transition-colors"><IconMapPin size={16}/></a>)}
+                        {buildMapQuery(clientObj) && (<a href={clientMapsUrl(clientObj)} target="_blank" rel="noreferrer" className="p-2 bg-orange-50 text-orange-600 rounded-lg hover:bg-orange-100 transition-colors"><IconMapPin size={16}/></a>)}
                       </div>
                     </div>
                     <div className={`w-[30px] flex-shrink-0 ${statusData.strip}`}></div>

@@ -10,12 +10,31 @@ export const getRelativeDateStr = (offsetDays) => {
   const d = new Date(); d.setDate(d.getDate() + offsetDays);
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, '0') + "-" + String(d.getDate()).padStart(2, '0');
 };
+// Texto para buscar al cliente en Google Maps.
+// 1) Si el cliente tiene coordenadas guardadas, se usan (es lo más exacto).
+// 2) Si no, la dirección completa: calle y número, colonia, CP, ciudad y "México"
+//    (sin el país, "Zaragoza" puede terminar en Zaragoza, España).
 export const buildMapQuery = (client) => {
   if (!client) return '';
-  if (client.lat && client.lng) return client.lat + "," + client.lng;
-  const parts = [(client.addressStreetName || '') + " " + (client.addressExtNum || ''), client.addressNeighborhood, client.addressZipCode, client.addressCity];
-  return encodeURIComponent(parts.filter(Boolean).join(', '));
+  const lat = Number(client.lat), lng = Number(client.lng);
+  if (client.lat != null && client.lng != null && client.lat !== '' && client.lng !== ''
+      && Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+    return `${lat},${lng}`;
+  }
+  const street = [client.addressStreetName, client.addressExtNum].map((x) => (x || '').toString().trim()).filter(Boolean).join(' ');
+  const parts = [street, client.addressNeighborhood, client.addressZipCode, client.addressCity]
+    .map((x) => (x || '').toString().trim()).filter(Boolean);
+  if (!parts.length) return '';
+  return [...parts, 'México'].join(', ');
 };
+
+// Enlace para abrir al cliente en Google Maps (en el celular abre la app de Maps).
+export const clientMapsUrl = (client) =>
+  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(buildMapQuery(client))}`;
+
+// Mapa incrustado para la ficha del cliente.
+export const clientMapsEmbedUrl = (client) =>
+  `https://maps.google.com/maps?q=${encodeURIComponent(buildMapQuery(client))}&output=embed`;
 
 // HERRAMIENTA DE INICIALES (A prueba de errores)
 // Reemplaza tu función getInitials en utils.ts por esta:
