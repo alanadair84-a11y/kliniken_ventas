@@ -8,7 +8,7 @@ import {
   insertSql, updateSql, savePhones, saveNewEdits, existingUserId, getOne,
 } from './repo.js';
 import { ensurePushTables, pushRoutes } from './push.js';
-import { mergeVisit } from './merge.js';
+import { mergeVisit, ensureHistory } from './merge.js';
 
 const ADMIN = 'Administrador';
 const LEADER = 'Jefe de Equipo';
@@ -45,6 +45,8 @@ export function buildApp({ logger = true } = {}) {
       updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
     await ensurePushTables();
+    // Si el historial no se puede crear, la API sigue funcionando y lo avisa en el registro
+    try { await ensureHistory(); } catch (e) { app.log.error(e, 'No se pudo activar el historial de cambios'); }
   });
   pushRoutes(app, auth);
   const loadSettings = async () => {
@@ -171,6 +173,7 @@ export function buildApp({ logger = true } = {}) {
     const id = Number(req.params.id);
     const b = req.body || {};
     return tx(async (db) => {
+      await db.query("SELECT set_config('kliniken.user_id', $1, true)", [String(req.me.id)]);
       const cols = clientColumns(b);
       cols.user_id = await existingUserId(db, cols.user_id);
       cols.transfer_to_id = await existingUserId(db, cols.transfer_to_id);
@@ -196,10 +199,14 @@ export function buildApp({ logger = true } = {}) {
     if (!incoming.partner_id) delete incoming.partner_id;
     // Se junta con lo guardado: una copia vieja de otro teléfono no borra notas ni desatiende eventos
     const found = await tx(async (db) => {
+      await db.query("SELECT set_config('kliniken.user_id', $1, true)", [String(req.me.id)]);
       const { rows: [cur] } = await db.query(
-        'SELECT status, notes, details, closed_at, closing_lat, closing_lng, check_in_at, date, time FROM activities WHERE id = $1 FOR UPDATE', [id]);
+        `SELECT partner_id, user_id, type, status, notes, details, closed_at, closing_lat, closing_lng, check_in_at,
+                date::text AS date, time::text AS time, parent_id
+           FROM activities WHERE id = $1 FOR UPDATE`, [id]);
       if (!cur) return false;
-      const cols = { ...mergeVisit(cur, incoming), updated_at: new Date() };
+      const changed = Array.isArray(req.body?._changed) ? new Set(req.body._changed.map(String)) : null;
+      const cols = { ...mergeVisit(cur, incoming, changed), updated_at: new Date() };
       await db.query(updateSql('activities', id, cols));
       return true;
     });

@@ -100,7 +100,7 @@ export const VISIT_SQL = `
   LEFT JOIN users u ON u.id = a.user_id`;
 
 const VISIT_KNOWN = new Set(['id', 'clientId', 'clientName', 'client', 'vendorId', 'vendor', 'type', 'status', 'date',
-  'time', 'notes', 'details', 'checkInTime', 'closingLocation', 'location', 'parentId', 'odooEventId', 'createdAt']);
+  'time', 'notes', 'details', 'checkInTime', 'closingLocation', 'location', 'parentId', 'odooEventId', 'createdAt', '_changed', '_localId']);
 
 export function visitColumns(v) {
   // Campos que la app usa en versiones viejas (objective, result, locationEnd...) se guardan en details
