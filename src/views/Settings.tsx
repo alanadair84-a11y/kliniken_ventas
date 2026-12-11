@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { IconExport, IconImport, IconPlus, IconUsers, IconChevronRight } from '../Icons';
 import { getInitials } from '../utils';
 
-export default function Settings({ user, setUser, darkMode, setDarkMode, textScale, setTextScale, clients, setClients, visits, setVisits, vendors, setVendors, theme, onApiImport = null }) {
+export default function Settings({ user, setUser, darkMode, setDarkMode, textScale, setTextScale, clients, setClients, visits, setVisits, vendors, setVendors, theme, onApiImport = null, settings = {}, onUpdateSettings = null }) {
   
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [newUserForm, setNewUserForm] = useState({ name: '', lastName: '', initials: '', phone: '', role: 'Vendedor', password: '', managerId: '' });
@@ -240,7 +240,19 @@ export default function Settings({ user, setUser, darkMode, setDarkMode, textSca
               </button>
             </div>
 
-            {/* NUEVA TARJETA: ESCALA DE TEXTO */}
+            {/* SOLO ADMINISTRADOR: si los jefes de equipo ven las ubicaciones de las notas */}
+            {user.role === 'Administrador' && onUpdateSettings && (
+              <div className={`p-6 rounded-2xl shadow-sm border flex flex-col justify-center items-center gap-3 text-center ${theme.cardBg} ${theme.border}`}>
+                <p className={`text-sm font-bold ${theme.textSecondary}`}>📍 Jefes de equipo ven ubicaciones</p>
+                <button onClick={() => onUpdateSettings({ showLocationsToLeaders: !settings?.showLocationsToLeaders }).catch(() => alert('No se pudo guardar: revisa la señal e inténtalo de nuevo.'))}
+                  className={`w-16 h-8 rounded-full p-1.5 transition-colors duration-200 ease-in-out ${settings?.showLocationsToLeaders ? "bg-[#367B8A]" : "bg-gray-200"}`}>
+                  <div className={`w-5 h-5 rounded-full bg-white transform transition-transform duration-200 ease-in-out ${settings?.showLocationsToLeaders ? "translate-x-8" : "translate-x-0"}`}></div>
+                </button>
+                <p className="text-[11px] text-gray-400">Tú siempre las ves. Los vendedores nunca.</p>
+              </div>
+            )}
+
+                        {/* NUEVA TARJETA: ESCALA DE TEXTO */}
             <div className={`p-6 rounded-2xl shadow-sm border flex flex-col justify-center items-center gap-4 ${theme.cardBg} ${theme.border}`}>
               <div className="w-full flex justify-between items-center mb-1">
                 <span className="text-xs font-bold text-gray-400">A</span>

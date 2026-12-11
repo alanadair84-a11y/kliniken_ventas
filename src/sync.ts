@@ -37,6 +37,7 @@ export class SyncEngine {
   private running = false;
   private retryTimer: any = null;
   private offline = false;
+  onSettings: ((s: any) => void) | null = null;
 
   constructor(
     initial: Record<Kind, any[]>,
@@ -209,6 +210,7 @@ export class SyncEngine {
   async refresh() {
     if (this.ops.length) { await this.run(); if (this.ops.length) return null; }
     const res = await api('GET', '/bootstrap');
+    if (res.settings) this.onSettings?.(res.settings);
     if (this.ops.length) return res.me; // alguien capturó algo mientras llegaba: se actualiza la próxima vez
     this.offline = false;
     this.replaceAll({ vendor: res.vendors, client: res.clients, visit: res.visits });
