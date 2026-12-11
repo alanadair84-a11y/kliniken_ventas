@@ -9,6 +9,7 @@ import {
 } from './repo.js';
 import { ensurePushTables, pushRoutes } from './push.js';
 import { mergeVisit, ensureHistory } from './merge.js';
+import { ensureBackupTables, backupRoutes } from './backup.js';
 
 const ADMIN = 'Administrador';
 const LEADER = 'Jefe de Equipo';
@@ -45,10 +46,12 @@ export function buildApp({ logger = true } = {}) {
       updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
     await ensurePushTables();
+    await ensureBackupTables();
     // Si el historial no se puede crear, la API sigue funcionando y lo avisa en el registro
     try { await ensureHistory(); } catch (e) { app.log.error(e, 'No se pudo activar el historial de cambios'); }
   });
   pushRoutes(app, auth);
+  backupRoutes(app);
   const loadSettings = async () => {
     const { rows } = await q('SELECT key, value FROM app_settings');
     return { ...SETTING_DEFAULTS, ...Object.fromEntries(rows.filter((r) => r.key in SETTING_DEFAULTS).map((r) => [r.key, r.value])) };

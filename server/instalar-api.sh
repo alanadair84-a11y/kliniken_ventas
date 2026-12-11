@@ -58,6 +58,11 @@ if ! grep -q '^VAPID_PUBLIC_KEY=' .env; then
   node -e "const w=require('web-push');const k=w.generateVAPIDKeys();console.log('VAPID_PUBLIC_KEY='+k.publicKey+'\nVAPID_PRIVATE_KEY='+k.privateKey+'\nVAPID_SUBJECT=mailto:soporte@kliniken.com.mx')" >> .env
   echo "Llaves de avisos creadas"
 fi
+# Clave con la que el iMac reporta cada respaldo (se crea una sola vez)
+if ! grep -q '^BACKUP_TOKEN=' .env; then
+  echo "BACKUP_TOKEN=$(openssl rand -hex 32)" >> .env
+  echo "Clave de respaldos creada"
+fi
 chown -R kliniken:kliniken "$DIR"
 chmod 600 .env
 

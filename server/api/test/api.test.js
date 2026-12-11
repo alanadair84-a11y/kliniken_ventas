@@ -18,7 +18,7 @@ before(async () => {
   if (!db || db === 'kliniken_crm') throw new Error('Las pruebas borran datos: usa PGDATABASE con una base desechable, nunca kliniken_crm');
   app = buildApp({ logger: false });
   await app.ready(); // crea las tablas nuevas (app_settings)
-  await pool.query('TRUNCATE app_settings, push_subscriptions, push_sent, change_history');
+  await pool.query('TRUNCATE app_settings, push_subscriptions, push_sent, change_history, backup_reports');
   await pool.query('TRUNCATE users, clients, activities, client_phones, client_edits RESTART IDENTITY CASCADE');
 });
 after(async () => { await app.close(); await pool.end(); });
@@ -235,4 +235,18 @@ test('cambios por campo e historial: lo que el teléfono no tocó se queda como 
   assert.equal(rows[0].old_row.status, 'scheduled');
   assert.equal(rows[1].old_row.status, 'completed');
   assert.ok(rows[1].changed_by);
+});
+
+test('respaldos: el iMac reporta con su clave y se detecta si dejan de llegar', async () => {
+  const { checkBackupsFresh } = await import('../src/backup.js');
+  process.env.BACKUP_TOKEN = 'b'.repeat(64);
+  assert.equal(await checkBackupsFresh(), false); // sin reportes todavía: no molesta
+  let res = await app.inject({ method: 'POST', url: '/backup/report', payload: { ok: true }, headers: { authorization: 'Backup malo' } });
+  assert.equal(res.statusCode, 401);
+  res = await app.inject({ method: 'POST', url: '/backup/report', payload: { ok: true, detail: '' }, headers: { authorization: `Backup ${'b'.repeat(64)}` } });
+  assert.equal(res.statusCode, 200);
+  assert.equal(await checkBackupsFresh(), false);
+  assert.equal(await checkBackupsFresh(Date.now() + 27 * 3600000), true); // 27 h sin respaldo: avisa
+  assert.equal(await checkBackupsFresh(Date.now() + 28 * 3600000), false); // y no repite el mismo día
+  delete process.env.BACKUP_TOKEN;
 });

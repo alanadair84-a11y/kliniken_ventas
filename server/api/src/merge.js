@@ -2,6 +2,7 @@
 // puede mandar una actividad completa con datos de antes. Aquí se junta lo que ya está
 // guardado con lo que llega, para que nunca se pierdan notas ni se "desatienda" un evento.
 import { q } from './db.js';
+import { checkBackupsFresh } from './backup.js';
 
 const SEP = '\n\n---\n';
 const AUTO_MISSED = 'Actividad marcada como PERDIDA automáticamente';
@@ -141,6 +142,8 @@ export async function markOverdueMissed() {
 export function startMaintenance(log) {
   const tick = async () => {
     try { const n = await markOverdueMissed(); if (n) log?.info(`Actividades vencidas marcadas como perdidas: ${n}`); }
+    catch (e) { log?.error(e); }
+    try { if (await checkBackupsFresh()) log?.warn('Respaldo atrasado: aviso enviado'); }
     catch (e) { log?.error(e); }
   };
   setTimeout(tick, 3000);
