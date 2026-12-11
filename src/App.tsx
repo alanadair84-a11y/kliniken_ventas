@@ -253,7 +253,7 @@ export default function App() {
 
           {['home', 'visit-detail', 'new-visit'].includes(activeTab) && <Agenda user={user} visits={visits || []} setVisits={setVisits} clients={clients || []} setClients={setClients} vendors={vendors || []} theme={theme} darkMode={darkMode} activeTab={activeTab} navigateTo={navigateTo} navParams={navParams} settings={settings} />}
           {['clients', 'client-detail', 'new-client'].includes(activeTab) && <Clients user={user} clients={clients || []} setClients={setClients} vendors={vendors || []} theme={theme} darkMode={darkMode} activeTab={activeTab} navigateTo={navigateTo} navParams={navParams} />}
-          {activeTab === 'metrics' && <Metrics visits={visits || []} clients={clients || []} user={user} theme={theme} darkMode={darkMode} vendors={vendors || []} />}
+          {activeTab === 'metrics' && <Metrics visits={visits || []} clients={clients || []} user={user} theme={theme} darkMode={darkMode} vendors={vendors || []} settings={settings} />}
           
           {/* PASAMOS textScale y setTextScale A LOS AJUSTES */}
           {activeTab === 'settings' && <Settings user={user} setUser={setUser} darkMode={darkMode} setDarkMode={setDarkMode} textScale={textScale} setTextScale={setTextScale} clients={clients || []} setClients={setClients} visits={visits || []} setVisits={setVisits} vendors={vendors || []} setVendors={setVendors} theme={theme} onApiImport={apiMode ? handleApiImport : null} settings={settings} onUpdateSettings={apiMode ? updateSettings : null} />}
