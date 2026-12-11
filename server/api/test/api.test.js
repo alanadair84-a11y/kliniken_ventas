@@ -124,7 +124,12 @@ test('notas de una visita y seguimiento ligado se guardan en details y parentId'
   const visit = r.body;
   const log = [{ at: '2026-12-11T16:00:00.000Z', by: 1, name: 'Alan', text: 'Primera nota', loc: { lat: 21.88, lng: -102.29, acc: 12 } }];
   r = await call('PUT', `/visits/${visit.id}`, { ...visit, details: { ...visit.details, log } });
-  assert.deepEqual(r.body.details.log, log);
+  // El objetivo que vino como texto queda como primera nota; la nota nueva, con texto y ubicación separados
+  assert.deepEqual(r.body.details.log.map((e) => [e.kind, e.text]), [['legacy', 'Objetivo'], ['note', 'Primera nota']]);
+  assert.deepEqual(r.body.details.log[1].loc, { lat: 21.88, lng: -102.29, acc: 12 });
+  assert.equal(r.body.details.log[1].at, '2026-12-11T16:00:00.000Z');
+  const { rows: [nota] } = await pool.query("SELECT body, latitude, longitude, accuracy FROM activity_notes WHERE activity_id = $1 AND kind = 'note'", [visit.id]);
+  assert.deepEqual([nota.body, Number(nota.latitude), Number(nota.longitude), nota.accuracy], ['Primera nota', 21.88, -102.29, 12]);
   r = await call('POST', '/visits', { clientId: client.id, type: 'call', date: '2026-12-12', time: '10:00', status: 'scheduled', parentId: visit.id, vendorId: b.vendors.find((v) => v.fullName === 'Ana López').id });
   assert.equal(r.body.parentId, visit.id);
   assert.equal(r.body.vendor, 'Ana López');
@@ -190,7 +195,7 @@ test('una copia vieja de otro teléfono no desatiende un evento ni borra sus not
   const auto = { id: 'x1', at: '2026-12-11T14:00:00.000Z', by: null, name: 'Usuario', kind: 'system', text: '✖ Actividad marcada como PERDIDA automáticamente por vencimiento de fecha.' };
   r = await call('PUT', `/visits/${stale.id}`, { ...stale, status: 'missed', details: { log: [plan, auto] }, notes: 'Objetivo\n\n---\n[Sistema]: ✖ Actividad marcada como PERDIDA automáticamente por vencimiento de fecha.' });
   assert.equal(r.body.status, 'completed');
-  assert.deepEqual(r.body.details.log.map((e) => e.id), ['p1', 'c1']);
+  assert.deepEqual(r.body.details.log.map((e) => e.id), ['legacy-0', 'p1', 'c1']);
   assert.match(r.body.notes, /Atendido, pidió cotización/);
   assert.doesNotMatch(r.body.notes, /PERDIDA/);
   assert.deepEqual(r.body.closingLocation, { lat: 21.88, lng: -102.29 });
@@ -200,7 +205,7 @@ test('una copia vieja de otro teléfono no desatiende un evento ni borra sus not
   // Una nota nueva desde un teléfono con copia vieja se suma sin borrar las demás
   const extra = { id: 'n2', at: '2026-12-11T15:00:00.000Z', by: 1, name: 'Ana', kind: 'note', text: 'Llamó para confirmar' };
   r = await call('PUT', `/visits/${stale.id}`, { ...stale, status: 'completed', details: { log: [plan, extra] } });
-  assert.deepEqual(r.body.details.log.map((e) => e.id), ['p1', 'c1', 'n2']);
+  assert.deepEqual(r.body.details.log.map((e) => e.id), ['legacy-0', 'p1', 'c1', 'n2']);
 
   // Las vencidas las marca el servidor, sin tocar las atendidas
   r = await call('POST', '/visits', { clientId: client.id, type: 'call', date: '2026-01-05', status: 'scheduled', details: { log: [plan] } });
@@ -249,4 +254,29 @@ test('respaldos: el iMac reporta con su clave y se detecta si dejan de llegar', 
   assert.equal(await checkBackupsFresh(Date.now() + 27 * 3600000), true); // 27 h sin respaldo: avisa
   assert.equal(await checkBackupsFresh(Date.now() + 28 * 3600000), false); // y no repite el mismo día
   delete process.env.BACKUP_TOKEN;
+});
+
+test('notas viejas pasan a su tabla con la liga del mapa separada en latitud y longitud', async () => {
+  const { migrateAllNotes } = await import('../src/notes.js');
+  const { rows: [c] } = await pool.query('SELECT id FROM clients LIMIT 1');
+  const notes = 'Entrega de Toxina\nEsta de 9 a 2\n\n---\n[Cierre: 01:34 p.m. por Alan Adair Fernandez Perez] Entregado con pago en efectivo.\n📍 Ubicación de cierre (±10 m): https://maps.google.com/?q=21.151095,-101.697605';
+  const { rows: [a] } = await pool.query(
+    "INSERT INTO activities (partner_id, type, status, date, time, notes, details) VALUES ($1, 'visit', 'completed', '2026-12-10', '09:00', $2, '{}') RETURNING id", [c.id, notes]);
+  const { rows: [b] } = await pool.query(
+    "INSERT INTO activities (partner_id, type, status, date, notes, details) VALUES ($1, 'call', 'completed', '2026-12-10', 'x', $2) RETURNING id",
+    [c.id, JSON.stringify({ result: 'ok', log: [{ id: 'z1', at: '2026-12-10T18:00:00.000Z', kind: 'close', name: 'Ana', text: 'Listo', loc: { lat: 21.1, lng: -101.6, acc: 5 } }] })]);
+  const cli = await pool.connect();
+  try { assert.ok(await migrateAllNotes(cli) >= 2); assert.equal(await migrateAllNotes(cli), 0); } finally { cli.release(); }
+  const { rows } = await pool.query('SELECT activity_id, kind, body, at, latitude, longitude, accuracy FROM activity_notes WHERE activity_id = ANY($1) ORDER BY activity_id, at NULLS FIRST', [[a.id, b.id]]);
+  const cierre = rows.find((r) => r.activity_id === a.id && r.kind === 'close');
+  assert.equal(cierre.body, 'Entregado con pago en efectivo.'); // sin la liga
+  assert.deepEqual([Number(cierre.latitude), Number(cierre.longitude), cierre.accuracy], [21.151095, -101.697605, 10]);
+  assert.equal(cierre.at.toISOString(), '2026-12-10T19:34:00.000Z'); // 1:34 p.m. hora de México
+  assert.equal(rows.find((r) => r.activity_id === a.id && r.kind === 'legacy').body, 'Entrega de Toxina\nEsta de 9 a 2');
+  assert.equal(rows.find((r) => r.activity_id === b.id).body, 'Listo');
+  const { rows: [bd] } = await pool.query('SELECT details FROM activities WHERE id = $1', [b.id]);
+  assert.deepEqual(bd.details, { result: 'ok' }); // log ya no vive en details
+  const v = (await call('GET', '/bootstrap')).body.visits.find((x) => x.id === a.id);
+  assert.deepEqual(v.details.log.map((e) => e.kind), ['legacy', 'close']);
+  assert.deepEqual(v.details.log[1].loc, { lat: 21.151095, lng: -101.697605, acc: 10 });
 });
