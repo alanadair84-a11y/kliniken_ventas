@@ -173,3 +173,42 @@ test('avisos: suscripciones y qué actividades toca avisar a quién', async () =
   r = await call('GET', '/push/key', null, null);
   assert.equal(r.body.enabled, false);
 });
+
+test('una copia vieja de otro teléfono no desatiende un evento ni borra sus notas', async () => {
+  const { markOverdueMissed } = await import('../src/merge.js');
+  const b = (await call('GET', '/bootstrap')).body;
+  const client = b.clients[0];
+  let r = await call('POST', '/visits', { clientId: client.id, type: 'visit', date: '2026-12-10', time: '09:00', status: 'scheduled', notes: 'Objetivo' });
+  const stale = r.body; // así se queda el teléfono que no se actualizó
+  const plan = { id: 'p1', at: '2026-12-09T16:00:00.000Z', by: 1, name: 'Leslie', kind: 'plan', text: 'Visitar' };
+  const close = { id: 'c1', at: '2026-12-10T16:00:00.000Z', by: 1, name: 'Alan', kind: 'close', text: 'Atendido, pidió cotización', loc: { lat: 21.88, lng: -102.29, acc: 9 } };
+  r = await call('PUT', `/visits/${stale.id}`, { ...stale, status: 'completed', closingLocation: { lat: 21.88, lng: -102.29 }, details: { log: [plan, close] }, notes: 'Objetivo\n\n---\n[Cierre: 10:00 por Alan]: Atendido, pidió cotización' });
+  assert.equal(r.body.status, 'completed');
+  const closedAt = (await pool.query('SELECT closed_at FROM activities WHERE id = $1', [stale.id])).rows[0].closed_at;
+
+  // El teléfono viejo lo marca como perdido con sus datos de antes
+  const auto = { id: 'x1', at: '2026-12-11T14:00:00.000Z', by: null, name: 'Usuario', kind: 'system', text: '✖ Actividad marcada como PERDIDA automáticamente por vencimiento de fecha.' };
+  r = await call('PUT', `/visits/${stale.id}`, { ...stale, status: 'missed', details: { log: [plan, auto] }, notes: 'Objetivo\n\n---\n[Sistema]: ✖ Actividad marcada como PERDIDA automáticamente por vencimiento de fecha.' });
+  assert.equal(r.body.status, 'completed');
+  assert.deepEqual(r.body.details.log.map((e) => e.id), ['p1', 'c1']);
+  assert.match(r.body.notes, /Atendido, pidió cotización/);
+  assert.doesNotMatch(r.body.notes, /PERDIDA/);
+  assert.deepEqual(r.body.closingLocation, { lat: 21.88, lng: -102.29 });
+  const after2 = (await pool.query('SELECT closed_at FROM activities WHERE id = $1', [stale.id])).rows[0].closed_at;
+  assert.equal(after2.getTime(), closedAt.getTime());
+
+  // Una nota nueva desde un teléfono con copia vieja se suma sin borrar las demás
+  const extra = { id: 'n2', at: '2026-12-11T15:00:00.000Z', by: 1, name: 'Ana', kind: 'note', text: 'Llamó para confirmar' };
+  r = await call('PUT', `/visits/${stale.id}`, { ...stale, status: 'completed', details: { log: [plan, extra] } });
+  assert.deepEqual(r.body.details.log.map((e) => e.id), ['p1', 'c1', 'n2']);
+
+  // Las vencidas las marca el servidor, sin tocar las atendidas
+  r = await call('POST', '/visits', { clientId: client.id, type: 'call', date: '2026-01-05', status: 'scheduled', details: { log: [plan] } });
+  const old = r.body;
+  await markOverdueMissed();
+  const v = (await call('GET', '/bootstrap')).body.visits;
+  const o = v.find((x) => x.id === old.id);
+  assert.equal(o.status, 'missed');
+  assert.equal(o.details.log.at(-1).kind, 'system');
+  assert.equal(v.find((x) => x.id === stale.id).status, 'completed');
+});
