@@ -8,6 +8,7 @@ import {
   insertSql, updateSql, savePhones, saveNewEdits, existingUserId, getOne,
 } from './repo.js';
 import { ensurePushTables, pushRoutes } from './push.js';
+import { mergeVisit } from './merge.js';
 
 const ADMIN = 'Administrador';
 const LEADER = 'Jefe de Equipo';
@@ -191,11 +192,18 @@ export function buildApp({ logger = true } = {}) {
 
   app.put('/visits/:id', { preHandler: auth }, async (req, reply) => {
     const id = Number(req.params.id);
-    const cols = visitColumns(req.body || {});
-    if (!cols.partner_id) delete cols.partner_id;
-    if (cols.status !== 'scheduled') cols.closed_at = new Date();
-    const { rows } = await q(updateSql('activities', id, cols));
-    if (!rows[0]) return reply.code(404).send({ error: 'No existe' });
+    const incoming = visitColumns(req.body || {});
+    if (!incoming.partner_id) delete incoming.partner_id;
+    // Se junta con lo guardado: una copia vieja de otro teléfono no borra notas ni desatiende eventos
+    const found = await tx(async (db) => {
+      const { rows: [cur] } = await db.query(
+        'SELECT status, notes, details, closed_at, closing_lat, closing_lng, check_in_at, date, time FROM activities WHERE id = $1 FOR UPDATE', [id]);
+      if (!cur) return false;
+      const cols = { ...mergeVisit(cur, incoming), updated_at: new Date() };
+      await db.query(updateSql('activities', id, cols));
+      return true;
+    });
+    if (!found) return reply.code(404).send({ error: 'No existe' });
     return getOne({ query: q }, VISIT_SQL, id);
   });
 

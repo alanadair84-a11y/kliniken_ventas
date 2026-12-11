@@ -3,6 +3,7 @@ import { IconPlus, IconChevronRight, IconCalendar, IconMapPin, IconPhone, IconWh
 import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, watchLocation, clientMapsUrl, buildMapQuery } from '../utils';
 import { getLog, newEntry, withEntries, loadDraft, saveDraft, clearDraft } from '../notes';
 import NoteBubbles from './NoteBubbles';
+import { apiMode } from '../api';
 
 const IconTask = ({ size = 24 }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -174,6 +175,8 @@ export default function Agenda(props) {
   }, [activeTab, navParams, currentUserId]);
 
   useEffect(() => {
+    // Con servidor, las vencidas las marca la API: un teléfono con datos viejos no debe tocar eventos ya atendidos
+    if (apiMode) return;
     const today = new Date();
     const todayFormatted = today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, '0') + "-" + String(today.getDate()).padStart(2, '0');
     let needsUpdate = false;
