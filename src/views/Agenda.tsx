@@ -524,7 +524,7 @@ export default function Agenda(props) {
                    </div>
                    <div className={`w-[30px] -my-6 -mr-6 flex-shrink-0 ${statusData.strip}`}></div>
                 </div>
-                <NoteBubbles key={visitNow.id} visit={visitNow} user={user} settings={settings} darkMode={darkMode} onOpenParent={parentVisit ? () => openVisitDetail(parentVisit) : null} />
+                <NoteBubbles key={visitNow.id} allVisits={safeVisits} visit={visitNow} user={user} settings={settings} darkMode={darkMode} onOpenParent={parentVisit ? () => openVisitDetail(parentVisit) : null} />
                 {children.length > 0 && (
                   <div className="flex flex-wrap gap-2">
                     {children.map(c => (

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { IconUsers } from '../Icons';
 import { getRelativeDateStr } from '../utils';
+import Reports from './Reports';
 
 export default function Metrics({
   visits,
@@ -9,6 +10,7 @@ export default function Metrics({
   theme,
   darkMode,
   vendors,
+  settings = {},
 }) {
   const [metricVendor, setMetricVendor] = useState(
     user.role === 'Administrador' ? 'all' : user.name
@@ -199,6 +201,7 @@ export default function Metrics({
       </div>
 
       <div className="p-6 md:p-8 max-w-6xl mx-auto space-y-8 pb-32 animate-slide-enter">
+        <Reports user={user} visits={visits} clients={clients} vendors={vendors} settings={settings} theme={theme} darkMode={darkMode} />
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-6">
           <div
             className={`p-5 md:p-6 rounded-2xl border shadow-sm flex flex-col justify-center items-center text-center hover:scale-105 transition-transform ${theme.cardBg} ${theme.border}`}

@@ -1,19 +1,59 @@
 import React, { useState } from 'react';
-import { getLog, canSeeLocations, hhmm, ymd } from '../notes';
+import { getLog, parseLegacy, canSeeLocations, hhmm, ymd } from '../notes';
 import { mapsLink } from '../utils';
 
 const PAGE = 5;
-const KIND_LABEL = { close: 'Cierre', plan: 'Objetivo', system: 'Sistema', origin: 'Viene de la actividad anterior' };
+const KIND_LABEL = { close: 'Cierre', plan: 'Objetivo', system: 'Sistema', legacy: '' };
 
-// Notas de una actividad como burbujas de chat: se ve la última y "Ver notas anteriores" carga de 5 en 5
-export default function NoteBubbles({ visit, user, settings, darkMode, onOpenParent }) {
-  const [shown, setShown] = useState(1);
+// Separa las notas propias del evento de las que vienen de actividades anteriores.
+// Formato viejo: la bitácora del evento anterior venía copiada después de "[Origen de esta actividad]".
+function splitOwn(visit) {
   const log = getLog(visit);
-  if (!log.length) return null;
+  const o = log.findIndex((e) => e.kind === 'origin');
+  if (o < 0) return { own: log, inherited: [] };
+  // Lo agregado después (con fecha y hora) es de este evento; y si se cerró con la versión vieja,
+  // su cierre es la última nota antes de eso
+  let end = log.length;
+  while (end > o + 1 && log[end - 1].at) end--;
+  const tail = log.slice(end);
+  if (visit.status !== 'scheduled' && !tail.some((e) => e.kind === 'close') && end - 1 > o && log[end - 1].kind === 'close') { end--; tail.unshift(log[end]); }
+  const origin = log[o];
+  const first = origin.text ? (parseLegacy(origin.text)[0] || { text: origin.text, kind: 'legacy' }) : null;
+  const inherited = [...(first ? [{ ...first, id: origin.id }] : []), ...log.slice(o + 1, end)];
+  return { own: [...log.slice(0, o), ...tail], inherited };
+}
+
+// Notas de actividades anteriores (por parentId), de la más vieja a la más reciente
+function previousNotes(visit, allVisits) {
+  const chain = [];
+  const seen = new Set();
+  let p = visit;
+  while (p?.parentId && !seen.has(String(p.parentId)) && chain.length < 20) {
+    seen.add(String(p.parentId));
+    p = (allVisits || []).find((v) => String(v.id) === String(p.parentId) || String(v._localId) === String(p.parentId));
+    if (p) chain.unshift(p);
+  }
+  const out = [];
+  for (const v of chain) {
+    const { own, inherited } = splitOwn(v);
+    if (out.length === 0) out.push(...inherited);
+    out.push(...own.filter((e) => e.kind !== 'system').map((e) => ({ ...e, id: `${v.id}-${e.id}` })));
+  }
+  return out;
+}
+
+// Notas como burbujas de chat: todas las del evento; de las actividades anteriores solo la que originó
+// este evento, y "Ver notas anteriores" abre las demás de 5 en 5
+export default function NoteBubbles({ visit, user, settings, darkMode, onOpenParent, allVisits = [] }) {
+  const [shown, setShown] = useState(1);
+  const { own, inherited } = splitOwn(visit);
+  const previous = visit.parentId ? previousNotes(visit, allVisits) : inherited;
+  if (!own.length && !previous.length) return null;
   const seeLoc = canSeeLocations(user, settings);
-  const start = Math.max(0, log.length - shown);
-  const visible = log.slice(start);
+  const start = Math.max(0, previous.length - shown);
+  const prevVisible = previous.slice(start);
   const hidden = start;
+  const visible = [...prevVisible.map((e) => ({ ...e, prev: true })), ...own];
 
   return (
     <div className={`p-4 md:p-6 rounded-3xl border ${darkMode ? 'bg-gray-800/30 border-gray-800' : 'bg-[#EFEAE2] border-gray-100'}`}>
@@ -40,14 +80,18 @@ export default function NoteBubbles({ visit, user, settings, darkMode, onOpenPar
             return (
               <div key={e.id} className="flex justify-center">
                 <div className={`max-w-[90%] text-[11px] px-3 py-1.5 rounded-lg text-center whitespace-pre-wrap ${darkMode ? 'bg-gray-700 text-gray-300' : 'bg-[#FFF5C4] text-gray-700'}`}>
-                  {e.kind === 'origin' && <b className="block">{KIND_LABEL.origin}</b>}
+                  
                   {e.text}
                 </div>
               </div>
             );
           }
           return (
-            <div key={e.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+            <React.Fragment key={e.id}>
+            {!e.prev && visible[visible.indexOf(e) - 1]?.prev && (
+              <div className="flex items-center gap-2 my-1"><div className="flex-1 h-px bg-gray-300"></div><span className="text-[10px] font-bold text-gray-500 uppercase">Este evento</span><div className="flex-1 h-px bg-gray-300"></div></div>
+            )}
+            <div className={`flex ${mine ? 'justify-end' : 'justify-start'} ${e.prev ? 'opacity-75' : ''}`}>
               <div className={`relative max-w-[85%] px-3 pt-2 pb-1 rounded-2xl shadow-sm ${mine ? 'rounded-tr-sm' : 'rounded-tl-sm'} ${mine ? (darkMode ? 'bg-[#1d4f59] text-white' : 'bg-[#D9FDD3] text-gray-900') : (darkMode ? 'bg-gray-700 text-white' : 'bg-white text-gray-900')}`}>
                 {(!mine || e.kind !== 'note') && (
                   <p className={`text-[11px] font-black mb-0.5 ${e.kind === 'close' ? 'text-green-700' : e.kind === 'plan' ? 'text-purple-600' : 'text-[#367B8A]'}`}>
@@ -66,6 +110,7 @@ export default function NoteBubbles({ visit, user, settings, darkMode, onOpenPar
                 </div>
               </div>
             </div>
+            </React.Fragment>
           );
         })}
       </div>
