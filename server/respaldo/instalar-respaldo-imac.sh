@@ -30,6 +30,7 @@ fi
 cat > "$B/traer.sh" <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export TZ=America/Mexico_City
 B="${B:-$HOME/respaldos-kliniken}"; KEY="$HOME/.ssh/respaldo_vps"; VPS="${VPS-respaldo@74.208.120.215:}"
 API="${API:-https://api.kliniken.com.mx}"

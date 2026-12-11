@@ -4,6 +4,7 @@
 # Cada noche a las 2:00 (hora de México) guarda kliniken_crm y KLINIKEN en /var/backups/kliniken
 # (7 días) y copia ahí los documentos de Odoo. El iMac pasa por ellos a las 3:00.
 set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 LLAVE="${1:-}"
 DIR=/var/backups/kliniken
 CONF=/etc/kliniken-respaldo.conf
@@ -13,6 +14,7 @@ dnf -y install rsync cronie >/dev/null
 systemctl enable --now crond >/dev/null
 id respaldo >/dev/null 2>&1 || useradd --create-home --shell /bin/bash respaldo
 install -d -m 750 -o root -g respaldo "$DIR" "$DIR/db" "$DIR/filestore"
+rm -f "$DIR"/db/*-.dump   # nombres sin fecha de una versión anterior de este script
 
 echo "==> 2/5 Documentos de Odoo (filestore)"
 if [ ! -f "$CONF" ]; then
@@ -26,10 +28,14 @@ echo "==> 3/5 Tarea nocturna"
 cat > /usr/local/sbin/kliniken-respaldo <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
+# Ruta fija: cron y algunas sesiones no traen la ruta completa de comandos
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export TZ=America/Mexico_City
+cd /
 DIR=/var/backups/kliniken
 . /etc/kliniken-respaldo.conf
 HOY=$(date +%F)
+[ -n "$HOY" ] || { echo "No se pudo leer la fecha"; exit 1; }
 PGD=$(command -v pg_dump || ls /usr/pgsql-*/bin/pg_dump 2>/dev/null | tail -1)
 err=0
 for BASE in kliniken_crm KLINIKEN; do
