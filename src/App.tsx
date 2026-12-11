@@ -161,6 +161,29 @@ export default function App() {
     setNavParams(params);
   };
 
+  // ---> AVISOS: al tocar una notificación se abre ese evento (?visit=ID) <---
+  const openVisitFromUrl = (url) => {
+    try {
+      const id = new URL(url, window.location.origin).searchParams.get('visit');
+      if (!id) return false;
+      const v = (visits || []).find((x) => String(x.id) === id);
+      if (!v) return false;
+      navigateTo('visit-detail', { restoreVisit: v });
+      window.history.replaceState(window.history.state, '', '/');
+      return true;
+    } catch { return false; }
+  };
+  useEffect(() => {
+    if (!user) return;
+    if (window.location.search.includes('visit=')) openVisitFromUrl(window.location.href);
+  }, [user?.id, visits.length]);
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onMsg = (e) => { if (e.data?.type === 'open-url') openVisitFromUrl(e.data.url); };
+    navigator.serviceWorker.addEventListener('message', onMsg);
+    return () => navigator.serviceWorker.removeEventListener('message', onMsg);
+  });
+
   // ---> BOTÓN "ATRÁS" DE ANDROID: regresa a la pantalla anterior en vez de cerrar la app <---
   // Dejamos una entrada de historial "de guardia"; al usar atrás la reponemos y navegamos dentro de la app.
   const navRef = useRef({ activeTab, navParams });

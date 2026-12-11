@@ -7,6 +7,7 @@ import {
   VENDOR_SQL, CLIENT_SQL, VISIT_SQL, vendorColumns, clientColumns, visitColumns,
   insertSql, updateSql, savePhones, saveNewEdits, existingUserId, getOne,
 } from './repo.js';
+import { ensurePushTables, pushRoutes } from './push.js';
 
 const ADMIN = 'Administrador';
 const LEADER = 'Jefe de Equipo';
@@ -42,7 +43,9 @@ export function buildApp({ logger = true } = {}) {
       value      JSONB NOT NULL,
       updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+    await ensurePushTables();
   });
+  pushRoutes(app, auth);
   const loadSettings = async () => {
     const { rows } = await q('SELECT key, value FROM app_settings');
     return { ...SETTING_DEFAULTS, ...Object.fromEntries(rows.filter((r) => r.key in SETTING_DEFAULTS).map((r) => [r.key, r.value])) };

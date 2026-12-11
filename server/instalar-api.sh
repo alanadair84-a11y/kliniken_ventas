@@ -53,6 +53,11 @@ ENV
 else
   echo ".env ya existe, se conserva"
 fi
+# Llaves para los avisos en el teléfono (se crean una sola vez)
+if ! grep -q '^VAPID_PUBLIC_KEY=' .env; then
+  node -e "const w=require('web-push');const k=w.generateVAPIDKeys();console.log('VAPID_PUBLIC_KEY='+k.publicKey+'\nVAPID_PRIVATE_KEY='+k.privateKey+'\nVAPID_SUBJECT=mailto:soporte@kliniken.com.mx')" >> .env
+  echo "Llaves de avisos creadas"
+fi
 chown -R kliniken:kliniken "$DIR"
 chmod 600 .env
 
