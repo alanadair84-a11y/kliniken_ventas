@@ -34,21 +34,24 @@ export TZ=America/Mexico_City
 cd /
 DIR=/var/backups/kliniken
 . /etc/kliniken-respaldo.conf
-HOY=$(date +%F)
+ahora() { printf '%(%F %T)T' -1; }   # fecha con el propio bash (sin depender del comando date)
+HOY=$(printf '%(%F)T' -1)
 [ -n "$HOY" ] || { echo "No se pudo leer la fecha"; exit 1; }
 PGD=$(command -v pg_dump || ls /usr/pgsql-*/bin/pg_dump 2>/dev/null | tail -1)
 err=0
 for BASE in kliniken_crm KLINIKEN; do
   TMP="$DIR/db/$BASE-$HOY.dump.tmp"
   if runuser -u postgres -- "$PGD" -Fc -d "$BASE" > "$TMP"; then mv "$TMP" "$DIR/db/$BASE-$HOY.dump"
-  else rm -f "$TMP"; echo "$(date '+%F %T') Falló el respaldo de $BASE"; err=1; fi
+  else rm -f "$TMP"; echo "$(ahora) Falló el respaldo de $BASE"; err=1; fi
 done
 if [ -n "${FILESTORE:-}" ] && [ -d "$FILESTORE" ]; then
   rsync -a --delete "$FILESTORE"/ "$DIR/filestore/" || { echo "Falló la copia del filestore"; err=1; }
 fi
 find "$DIR/db" -name '*.dump' -mtime +7 -delete
+# El iMac lee de aquí la clave con la que reporta a la API (nadie tiene que copiarla a mano)
+grep '^BACKUP_TOKEN=' /opt/kliniken/server/api/.env 2>/dev/null | cut -d= -f2 > "$DIR/.api-token"
 chgrp -R respaldo "$DIR"; chmod -R g+rX,g-w,o-rwx "$DIR"
-echo "$(date '+%F %T') Respaldo terminado (errores: $err)"
+echo "$(ahora) Respaldo terminado (errores: $err)"
 exit $err
 SH
 chmod 700 /usr/local/sbin/kliniken-respaldo
@@ -76,9 +79,5 @@ echo "==> 5/5 Primer respaldo (puede tardar unos minutos)"
 ls -lh "$DIR/db"
 du -sh "$DIR/filestore"
 echo
-if grep -q '^BACKUP_TOKEN=' /opt/kliniken/server/api/.env 2>/dev/null; then
-  echo "Clave para el iMac (cópiala tal cual cuando el instalador del iMac la pida):"
-  grep '^BACKUP_TOKEN=' /opt/kliniken/server/api/.env | cut -d= -f2
-else
-  echo "Falta la clave de respaldos: corre primero instalar-api.sh y luego este script otra vez."
-fi
+if [ -s "$DIR/.api-token" ]; then echo "Clave de la API lista para el iMac (no hace falta copiarla)."
+else echo "Falta la clave de la API: corre primero instalar-api.sh y luego este script otra vez."; fi

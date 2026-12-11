@@ -8,24 +8,17 @@ B="$HOME/respaldos-kliniken"
 KEY="$HOME/.ssh/respaldo_vps"
 mkdir -p "$B/diario"; chmod 700 "$B"
 
-echo "==> 1/4 Programas"
+echo "==> 1/3 Programas"
 if ! command -v rsync >/dev/null || ! command -v pg_restore >/dev/null || ! command -v curl >/dev/null; then
   sudo apt-get update -qq && sudo apt-get install -y -qq rsync postgresql-client curl
 fi
 
-echo "==> 2/4 Llave solo para respaldos"
+echo "==> 2/3 Llave solo para respaldos"
 if [ ! -f "$KEY" ]; then ssh-keygen -q -t ed25519 -N '' -C respaldo-imac -f "$KEY"; fi
 echo "Esta es la llave del iMac (la necesita el paso del VPS):"
 echo
 cat "$KEY.pub"
 echo
-
-echo "==> 3/4 Clave de la API"
-if [ ! -s "$B/.token" ]; then
-  read -rsp "Pega la clave que imprimió el VPS (si aún no corres el paso del VPS, presiona Enter): " T; echo
-  if [ -z "$T" ]; then echo "Corre el paso del VPS y luego vuelve a correr este script."; exit 0; fi
-  ( umask 077; printf '%s' "$T" > "$B/.token" )
-fi
 
 cat > "$B/traer.sh" <<'SH'
 #!/usr/bin/env bash
@@ -66,13 +59,13 @@ fi
 ls -1d "$B"/diario/*/ 2>/dev/null | head -n -30 | xargs -r rm -rf
 $ok && echo "$(date '+%F %T') Respaldo OK ($(du -sh "$DEST" | cut -f1))"
 curl -fsS -m 30 -X POST "$API/backup/report" \
-  -H "Authorization: Backup $(cat "$B/.token")" -H 'Content-Type: application/json' \
+  -H "Authorization: Backup $(cat "$DEST/.api-token" 2>/dev/null)" -H 'Content-Type: application/json' \
   -d "{\"ok\":$ok,\"detail\":\"$(echo "$detail" | tr -d '"\\' | xargs)\"}" >/dev/null || echo "$(date '+%F %T') No se pudo avisar a la API"
 $ok
 SH
 chmod 700 "$B/traer.sh"
 
-echo "==> 4/4 Tarea de las 3:00 y primera copia"
+echo "==> 3/3 Tarea de las 3:00 y primera copia"
 ( crontab -l 2>/dev/null | grep -v 'respaldos-kliniken/traer.sh'; echo "0 3 * * * \$HOME/respaldos-kliniken/traer.sh >> \$HOME/respaldos-kliniken/respaldo.log 2>&1" ) | crontab -
 "$B/traer.sh" | tee -a "$B/respaldo.log"
 echo
