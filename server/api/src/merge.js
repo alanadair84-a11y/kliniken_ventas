@@ -115,7 +115,7 @@ export async function ensureHistory() {
       VALUES (TG_TABLE_NAME, OLD.id, TG_OP, NULLIF(current_setting('kliniken.user_id', true), '')::bigint, to_jsonb(OLD));
       RETURN NULL;
     END $$`);
-  for (const t of ['activities', 'clients', 'client_phones']) {
+  for (const t of ['activities', 'clients', 'client_phones', 'activity_notes']) {
     const { rows } = await q('SELECT 1 FROM pg_trigger WHERE tgname = $1', [`${t}_history`]);
     if (!rows[0]) await q(`CREATE TRIGGER ${t}_history AFTER UPDATE OR DELETE ON ${t} FOR EACH ROW EXECUTE FUNCTION kliniken_keep_history()`);
   }
@@ -124,19 +124,20 @@ export async function ensureHistory() {
 // Marca como perdidas las actividades programadas de días pasados (hora de México).
 // Antes lo hacía cada teléfono al abrir la app, y uno con datos viejos podía pisar eventos ya atendidos.
 export async function markOverdueMissed() {
-  const at = new Date().toISOString();
-  const entry = { id: `auto-missed-${Date.now()}`, at, by: null, name: 'Sistema', kind: 'system', text: `✖ ${AUTO_MISSED} por vencimiento de fecha.` };
-  const { rowCount } = await q(
+  const text = `✖ ${AUTO_MISSED} por vencimiento de fecha.`;
+  const { rows } = await q(
     `UPDATE activities
         SET status = 'missed', closed_at = now(), updated_at = now(),
-            details = CASE WHEN jsonb_typeof(details->'log') = 'array'
-                           THEN jsonb_set(details, '{log}', (details->'log') || jsonb_build_array(jsonb_set($1::jsonb, '{id}', to_jsonb('auto-missed-' || id))))
-                           ELSE details END,
-            notes = CASE WHEN notes IS NULL OR notes = '' THEN $2 ELSE notes || $3 || $2 END
-      WHERE status = 'scheduled' AND date < (now() AT TIME ZONE 'America/Mexico_City')::date`,
-    [JSON.stringify(entry), `[Sistema]: ✖ ${AUTO_MISSED} por vencimiento de fecha.`, SEP],
+            notes = CASE WHEN notes IS NULL OR notes = '' THEN $1 ELSE notes || $2 || $1 END
+      WHERE status = 'scheduled' AND date < (now() AT TIME ZONE 'America/Mexico_City')::date
+      RETURNING id`,
+    [`[Sistema]: ${text}`, SEP],
   );
-  return rowCount;
+  for (const r of rows) {
+    await q(`INSERT INTO activity_notes (activity_id, entry_id, kind, author_name, at, body)
+             VALUES ($1, $2, 'system', 'Sistema', now(), $3) ON CONFLICT DO NOTHING`, [r.id, `auto-missed-${r.id}`, text]);
+  }
+  return rows.length;
 }
 
 export function startMaintenance(log) {

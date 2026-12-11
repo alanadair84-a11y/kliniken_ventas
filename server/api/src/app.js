@@ -10,6 +10,7 @@ import {
 import { ensurePushTables, pushRoutes } from './push.js';
 import { mergeVisit, ensureHistory } from './merge.js';
 import { ensureBackupTables, backupRoutes } from './backup.js';
+import { ensureNotesTable, migrateAllNotes, moveNotesToTable, loadLog, saveEntries, pruneEntries, takeLog } from './notes.js';
 
 const ADMIN = 'Administrador';
 const LEADER = 'Jefe de Equipo';
@@ -48,7 +49,11 @@ export function buildApp({ logger = true } = {}) {
     await ensurePushTables();
     await ensureBackupTables();
     // Si el historial no se puede crear, la API sigue funcionando y lo avisa en el registro
+    await ensureNotesTable();
     try { await ensureHistory(); } catch (e) { app.log.error(e, 'No se pudo activar el historial de cambios'); }
+    // Notas viejas (details.log o bitácora de texto) a su tabla; solo hace algo la primera vez
+    const moved = await tx((db) => migrateAllNotes(db));
+    if (moved) app.log.info(`Notas pasadas a la tabla activity_notes: ${moved} actividades`);
   });
   pushRoutes(app, auth);
   backupRoutes(app);
@@ -192,8 +197,13 @@ export function buildApp({ logger = true } = {}) {
   app.post('/visits', { preHandler: auth }, async (req, reply) => {
     const cols = { ...visitColumns({ vendorId: req.me.id, ...req.body }), created_by_id: req.me.id };
     if (!cols.partner_id) return reply.code(400).send({ error: 'Falta clientId' });
-    const { rows: [r] } = await q(insertSql('activities', cols));
-    return getOne({ query: q }, VISIT_SQL, r.id);
+    const log = takeLog(cols);
+    const id = await tx(async (db) => {
+      const { rows: [r] } = await db.query(insertSql('activities', cols));
+      await moveNotesToTable(db, r.id, log);
+      return r.id;
+    });
+    return getOne({ query: q }, VISIT_SQL, id);
   });
 
   app.put('/visits/:id', { preHandler: auth }, async (req, reply) => {
@@ -208,8 +218,14 @@ export function buildApp({ logger = true } = {}) {
                 date::text AS date, time::text AS time, parent_id
            FROM activities WHERE id = $1 FOR UPDATE`, [id]);
       if (!cur) return false;
+      cur.details = { ...(cur.details || {}), log: await loadLog(db, id) };
       const changed = Array.isArray(req.body?._changed) ? new Set(req.body._changed.map(String)) : null;
       const cols = { ...mergeVisit(cur, incoming, changed), updated_at: new Date() };
+      // Las notas van a su tabla; details guarda solo los demás campos
+      const log = cols.details?.log || [];
+      await saveEntries(db, id, log);
+      await pruneEntries(db, id, log);
+      if (cols.details) delete cols.details.log;
       await db.query(updateSql('activities', id, cols));
       return true;
     });
@@ -309,7 +325,9 @@ export async function importLegacy(db, data) {
     if (!partner) { stats.skipped++; continue; } // visita de un cliente que no vino en el código
     const cols = { ...visitColumns(v), partner_id: partner, user_id: await mapId('users', vendorMap, v.vendorId),
       parent_id: null, legacy_id: Number(v.id) || null };
-    await db.query(insertSql('activities', cols));
+    const log = takeLog(cols);
+    const { rows: [nv] } = await db.query(insertSql('activities', cols));
+    await moveNotesToTable(db, nv.id, log);
     stats.visits++;
   }
   return stats;

@@ -1,6 +1,7 @@
 // Notas de una actividad (visita, llamada o tarea), una por una, como mensajes.
 //
-// Cada nota se guarda en visit.details.log: { id, at, by, name, kind, text, loc }.
+// Cada nota llega en visit.details.log: { id, at, by, name, kind, text, loc }. En el servidor vive en la
+// tabla activity_notes (una fila por nota, con latitud/longitud/precisión en sus propias columnas).
 //   kind: 'note' (comentario guardado), 'close' (cierre), 'plan' (objetivo al agendar),
 //         'system' (mensajes automáticos), 'legacy' (texto de antes de esta versión)
 //   loc:  { lat, lng, acc } o { error } — solo la ve la administración.

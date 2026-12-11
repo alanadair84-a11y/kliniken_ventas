@@ -1,6 +1,7 @@
 // Traduce entre las tablas (nombres al estilo Odoo) y los objetos que usa la app
 // (vendors, clients, visits), para que el frontend cambie lo mínimo.
 import { q } from './db.js';
+import { LOG_SQL } from './notes.js';
 
 const ROLES = ['Administrador', 'Jefe de Equipo', 'Vendedor'];
 const TYPES = ['visit', 'call', 'task'];
@@ -91,7 +92,7 @@ export const VISIT_SQL = `
   SELECT a.id, a.partner_id AS "clientId", c.name AS "clientName",
          a.user_id AS "vendorId", u.full_name AS vendor,
          a.type, a.status, a.date, to_char(a.time, 'HH24:MI') AS time, a.notes,
-         a.details, a.check_in_at AS "checkInTime",
+         (a.details - 'log') || jsonb_build_object('log', ${LOG_SQL}) AS details, a.check_in_at AS "checkInTime",
          CASE WHEN a.closing_lat IS NULL THEN NULL
               ELSE json_build_object('lat', a.closing_lat, 'lng', a.closing_lng) END AS "closingLocation",
          a.parent_id AS "parentId", a.odoo_event_id AS "odooEventId", a.created_at AS "createdAt"
