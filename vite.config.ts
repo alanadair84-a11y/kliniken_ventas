@@ -7,6 +7,8 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate', // Actualiza la app sola cuando haces cambios
+      // Avisos de la agenda: el service worker generado carga también public/push-sw.js
+      workbox: { importScripts: ['push-sw.js'] },
       includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'mask-icon.svg'],
       manifest: {
         name: 'CRM Directorio Médico', // Nombre completo

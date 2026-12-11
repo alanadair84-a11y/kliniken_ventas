@@ -1,3 +1,4 @@
+import PushSettings from './PushSettings';
 import React, { useState } from 'react';
 import { IconExport, IconImport, IconPlus, IconUsers, IconChevronRight } from '../Icons';
 import { getInitials } from '../utils';
@@ -239,6 +240,8 @@ export default function Settings({ user, setUser, darkMode, setDarkMode, textSca
                 <div className={`w-5 h-5 rounded-full bg-white transform transition-transform duration-200 ease-in-out ${darkMode ? "translate-x-8" : "translate-x-0"}`}></div>
               </button>
             </div>
+
+            {onUpdateSettings && <PushSettings user={user} theme={theme} />}
 
             {/* SOLO ADMINISTRADOR: si los jefes de equipo ven las ubicaciones de las notas */}
             {user.role === 'Administrador' && onUpdateSettings && (

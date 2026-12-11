@@ -3,6 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildApp, legacyPassword } from '../src/app.js';
 import { pool } from '../src/db.js';
+import { dueNotifications } from '../src/push.js';
 
 let app;
 let token;
@@ -17,7 +18,7 @@ before(async () => {
   if (!db || db === 'kliniken_crm') throw new Error('Las pruebas borran datos: usa PGDATABASE con una base desechable, nunca kliniken_crm');
   app = buildApp({ logger: false });
   await app.ready(); // crea las tablas nuevas (app_settings)
-  await pool.query('TRUNCATE app_settings');
+  await pool.query('TRUNCATE app_settings, push_subscriptions, push_sent');
   await pool.query('TRUNCATE users, clients, activities, client_phones, client_edits RESTART IDENTITY CASCADE');
 });
 after(async () => { await app.close(); await pool.end(); });
@@ -127,4 +128,48 @@ test('notas de una visita y seguimiento ligado se guardan en details y parentId'
   r = await call('POST', '/visits', { clientId: client.id, type: 'call', date: '2026-12-12', time: '10:00', status: 'scheduled', parentId: visit.id, vendorId: b.vendors.find((v) => v.fullName === 'Ana López').id });
   assert.equal(r.body.parentId, visit.id);
   assert.equal(r.body.vendor, 'Ana López');
+});
+
+test('avisos: suscripciones y qué actividades toca avisar a quién', async () => {
+  const b = (await call('GET', '/bootstrap')).body;
+  const ana = b.vendors.find((v) => v.fullName === 'Ana López');
+  const beto = b.vendors.find((v) => v.fullName === 'Beto Ruiz');
+  const login = async (id) => (await call('POST', '/auth/login', { userId: id, password: 'vende123' }, null)).body.token;
+  const anaTk = await login(ana.id), betoTk = await login(beto.id);
+  const sub = (n) => ({ endpoint: `https://push.example/${n}`, keys: { p256dh: 'x', auth: 'y' } });
+
+  let r = await call('POST', '/push/subscribe', { subscription: sub('admin'), scope: 'team', leadMinutes: 15 });
+  assert.equal(r.body.scope, 'team');
+  r = await call('POST', '/push/subscribe', { subscription: sub('ana'), scope: 'team', leadMinutes: 30 }, anaTk);
+  assert.equal(r.body.scope, 'mine', 'un vendedor solo recibe sus eventos');
+  r = await call('POST', '/push/subscribe', { subscription: sub('beto'), scope: 'team', leadMinutes: 15 }, betoTk);
+  r = await call('POST', '/push/subscribe', { subscription: { endpoint: 'x' } });
+  assert.equal(r.status, 400);
+  r = await call('GET', `/push/subscription?endpoint=${encodeURIComponent(sub('ana').endpoint)}`, null, anaTk);
+  assert.deepEqual(r.body, { scope: 'mine', leadMinutes: 30 });
+
+  // Actividad de Ana que empieza en 10 minutos (hora de México)
+  const { rows: [t] } = await pool.query(`SELECT to_char(now() AT TIME ZONE 'America/Mexico_City' + interval '10 minutes', 'YYYY-MM-DD') AS d,
+                                                 to_char(now() AT TIME ZONE 'America/Mexico_City' + interval '10 minutes', 'HH24:MI') AS h`);
+  const client = b.clients.find((c) => c.vendorId === ana.id);
+  r = await call('POST', '/visits', { clientId: client.id, vendorId: ana.id, type: 'call', date: t.d, time: t.h, status: 'scheduled' });
+  const actId = r.body.id;
+  let due = (await dueNotifications()).filter((d) => d.id === actId).map((d) => d.endpoint).sort();
+  assert.deepEqual(due, [sub('admin').endpoint, sub('ana').endpoint, sub('beto').endpoint]);
+
+  // Ya avisado al admin: no se repite
+  await pool.query('INSERT INTO push_sent (activity_id, user_id, starts_at) SELECT $1, 1, starts_at FROM (SELECT (date + time) AT TIME ZONE $2 AS starts_at FROM activities WHERE id = $1) s', [actId, 'America/Mexico_City']);
+  due = (await dueNotifications()).filter((d) => d.id === actId).map((d) => d.endpoint).sort();
+  assert.deepEqual(due, [sub('ana').endpoint, sub('beto').endpoint]);
+
+  // Beto en "solo mis eventos" ya no recibe los de Ana
+  await call('POST', '/push/subscribe', { subscription: sub('beto'), scope: 'mine', leadMinutes: 15 }, betoTk);
+  due = (await dueNotifications()).filter((d) => d.id === actId).map((d) => d.endpoint);
+  assert.deepEqual(due, [sub('ana').endpoint]);
+
+  r = await call('POST', '/push/unsubscribe', { endpoint: sub('ana').endpoint }, anaTk);
+  due = (await dueNotifications()).filter((d) => d.id === actId);
+  assert.equal(due.length, 0);
+  r = await call('GET', '/push/key', null, null);
+  assert.equal(r.body.enabled, false);
 });
