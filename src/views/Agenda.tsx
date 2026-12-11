@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { IconPlus, IconChevronRight, IconCalendar, IconMapPin, IconPhone, IconWhatsApp } from '../Icons';
-import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, watchLocation, mapsLink, clientMapsUrl, buildMapQuery } from '../utils';
+import { sanitizeInput, getRelativeDateStr, getWaUrl, getCurrentLocation, watchLocation, clientMapsUrl, buildMapQuery } from '../utils';
+import { getLog, newEntry, withEntries, loadDraft, saveDraft, clearDraft } from '../notes';
+import NoteBubbles from './NoteBubbles';
 
 const IconTask = ({ size = 24 }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -78,7 +80,7 @@ const MiniCalendar = ({ currentDate, setCurrentDate, visits, onClose, theme, dar
 };
 
 export default function Agenda(props) {
-  const { user, visits, setVisits, clients, setClients, vendors, theme, darkMode, activeTab, navigateTo, navParams } = props;
+  const { user, visits, setVisits, clients, setClients, vendors, theme, darkMode, activeTab, navigateTo, navParams, settings } = props;
   const todayStr = getRelativeDateStr(0);
 
   const [currentDate, setCurrentDate] = useState(new Date());
@@ -98,6 +100,9 @@ export default function Agenda(props) {
   const [nextStepDate, setNextStepDate] = useState('');
   const [nextStepTime, setNextStepTime] = useState('10:00');
   const [nextStepNotes, setNextStepNotes] = useState('');
+  const [assigneeId, setAssigneeId] = useState(null);       // quién atiende el seguimiento
+  const [openedAt, setOpenedAt] = useState(0);              // cuándo se abrió el evento (para saber si ya guardó notas)
+  const [draftReady, setDraftReady] = useState(false);
 
   const [newVisitType, setNewVisitType] = useState('visit');
   const [newVisitDate, setNewVisitDate] = useState(todayStr);
@@ -153,6 +158,8 @@ export default function Agenda(props) {
   useEffect(() => {
     if (activeTab === 'new-visit') {
        setNewVisitVendorId(currentUserId); 
+       // La fecha por defecto es el día que se está viendo en la agenda (si ya pasó, hoy)
+       setNewVisitDate(dateStringForFilter < todayStr ? todayStr : dateStringForFilter);
        if (navParams?.restoreDraft) {
           setNewVisitType(navParams.restoreDraft.newVisitType);
           setNewVisitDate(navParams.restoreDraft.newVisitDate);
@@ -173,7 +180,7 @@ export default function Agenda(props) {
     const autoUpdatedVisits = safeVisits.map(v => {
       if (v.status === 'scheduled' && v.date < todayFormatted) {
         needsUpdate = true;
-        return { ...v, status: 'missed', notes: (v.notes || '') + "\n\n---\n[Sistema]: ✖ Actividad marcada como PERDIDA automáticamente por vencimiento de fecha." };
+        return { ...withEntries(v, [newEntry(null, 'system', '✖ Actividad marcada como PERDIDA automáticamente por vencimiento de fecha.')]), status: 'missed' };
       }
       return v;
     });
@@ -230,47 +237,102 @@ export default function Agenda(props) {
     return { strip: 'bg-gray-200', badge: '', text: '' };
   };
 
+  // Responsable por defecto del seguimiento: el vendedor del cliente (si está en mi equipo); si no, yo
+  const defaultAssignee = (visit) => {
+    const clientObj = (clients || []).find(c => c.id === visit?.clientId);
+    const candidate = clientObj?.vendorId ?? visit?.vendorId;
+    return teamIds.includes(candidate) ? candidate : currentUserId;
+  };
+
+  const loadVisitForm = (visit) => {
+    const clientObj = (clients || []).find(c => c.id === visit.clientId);
+    const d = loadDraft(visit) || {};
+    setEditedNotes(d.editedNotes || ''); setNextStepDate(d.nextStepDate || ''); setNextStepTime(d.nextStepTime || '10:00');
+    setNextStepNotes(d.nextStepNotes || ''); setNextStepType(d.nextStepType || 'call');
+    setAssigneeId(d.assigneeId && teamIds.includes(d.assigneeId) ? d.assigneeId : defaultAssignee(visit));
+    setCalledPhone(d.calledPhone ?? (visit.type === 'call' && clientObj?.phones?.[0] ? clientObj.phones[0] : ''));
+    setOpenedAt(Date.now());
+    setDraftReady(true);
+  };
+
   const openVisitDetail = (visit) => { 
-    setSelectedVisit(visit); setEditedNotes(''); setNextStepDate(''); setNextStepTime('10:00'); setNextStepNotes(''); setNextStepType('call');
-    if (visit.type === 'call') {
-      const clientObj = (clients || []).find(c => c.id === visit.clientId);
-      if (clientObj && clientObj.phones?.[0]) setCalledPhone(clientObj.phones[0]);
-      else setCalledPhone('');
-    }
+    setDraftReady(false);
+    setSelectedVisit(visit);
+    loadVisitForm(visit);
     navigateTo('visit-detail');
   };
 
-  const finalizeUpdate = (newStatus, finalNotes, locationData = null) => {
-    const timeNow = new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
-    const fullEntry = `[Cierre: ${timeNow} por ${currentUserName}] ${finalNotes}`;
-    const newHistoryNotes = selectedVisit.notes ? `${selectedVisit.notes}\n\n---\n${fullEntry}` : fullEntry;
-    const todayFormatted = new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, '0') + "-" + String(new Date().getDate()).padStart(2, '0');
+  // Preguardado: lo que se escribe en el evento se guarda en el teléfono al momento
+  useEffect(() => {
+    if (activeTab !== 'visit-detail' || !selectedVisit || !draftReady) return;
+    saveDraft(selectedVisit, { editedNotes, nextStepType, nextStepDate, nextStepTime, nextStepNotes, assigneeId, calledPhone });
+  }, [activeTab, selectedVisit?.id, draftReady, editedNotes, nextStepType, nextStepDate, nextStepTime, nextStepNotes, assigneeId, calledPhone]);
+
+  // Al volver a un evento (desde el perfil del cliente, por ejemplo) recuperamos el borrador
+  useEffect(() => {
+    if (activeTab === 'visit-detail' && navParams?.restoreVisit) { setDraftReady(false); loadVisitForm(navParams.restoreVisit); }
+  }, [activeTab, navParams]);
+
+  const sameVisit = (v, target) => !!target && (v.id === target.id || v._localId === target.id || (target._localId && v.id === target._localId));
+  const updateVisit = (target, fn) => setVisits((current) => (current || []).map(v => sameVisit(v, target) ? fn(v) : v));
+
+  // Ubicación para la nota (solo en visitas; la ve la administración)
+  const noteLocation = async () => {
+    if (selectedVisit?.type !== 'visit') return null;
+    const fresh = lastFixRef.current?.lat && Date.now() - lastFixRef.current.at < 120000 ? lastFixRef.current : null;
+    const loc = fresh || await getCurrentLocation();
+    return loc.error ? { error: loc.error } : { lat: Number(loc.lat.toFixed(6)), lng: Number(loc.lng.toFixed(6)), acc: loc.accuracy };
+  };
+
+  const vendorName = (id) => vendors?.find(v => v.id === id)?.fullName || (id === currentUserId ? currentUserName : '');
+  const typeName = { visit: 'Visita', call: 'Llamada', task: 'Tarea' };
+
+  // Actividad de seguimiento, ligada a la original por parentId
+  const buildFollowUp = (origin) => {
+    const who = assigneeId || currentUserId;
+    const plan = newEntry(user, 'plan', sanitizeInput(nextStepNotes));
+    return {
+      id: Date.now() + 1, vendorId: who, clientId: origin.clientId, vendor: vendorName(who),
+      type: nextStepType, date: nextStepDate, time: nextStepTime, parentId: origin.id,
+      notes: `[Planificado por ${currentUserName}]: ${sanitizeInput(nextStepNotes)}`,
+      details: { log: [plan] }, status: 'scheduled', location: null
+    };
+  };
+  const followUpNote = (f) => newEntry(user, 'system', `➜ Seguimiento agendado: ${typeName[f.type]} el ${f.date} a las ${f.time} · ${f.vendor || 'sin responsable'}`);
+
+  const finalizeUpdate = (newStatus, finalNotes, loc = null) => {
+    const todayFormatted = todayStr;
+    const target = selectedVisit;
+    const closeEntry = newEntry(user, 'close', finalNotes, loc);
+    const wantsFollowUp = newStatus === 'completed' && nextStepDate && nextStepNotes.trim() !== '';
+    const follow = wantsFollowUp ? buildFollowUp(target) : null;
 
     // Con la lista más reciente (la ubicación puede tardar varios segundos y mientras tanto pudo actualizarse)
     setVisits((current) => {
-    let updatedVisits = (current || []).map(v => 
-      (v.id === selectedVisit.id || v._localId === selectedVisit.id) ? { ...v, status: newStatus, notes: newHistoryNotes, date: todayFormatted, closingLocation: locationData || v.closingLocation } : v
-    );
-
-    if (newStatus === 'completed' && nextStepDate && nextStepNotes.trim() !== '') {
-      const inheritedNotes = `\n\n---\n[Origen de esta actividad: Bitácora previa]\n${newHistoryNotes}`;
-      const nextActivity = {
-        id: Date.now() + 1, vendorId: currentUserId, clientId: selectedVisit.clientId, vendor: currentUserName, 
-        type: nextStepType, date: nextStepDate, time: nextStepTime, 
-        notes: `[Planificado por ${currentUserName}]: ${sanitizeInput(nextStepNotes)}${inheritedNotes}`,
-        status: 'scheduled', location: null
-      };
-      updatedVisits = [nextActivity, ...updatedVisits];
-    }
-    return updatedVisits;
+      let updatedVisits = (current || []).map(v => {
+        if (!sameVisit(v, target)) return v;
+        const entries = [closeEntry, ...(follow ? [followUpNote(follow)] : [])];
+        const closingLocation = loc && loc.lat !== undefined ? { lat: loc.lat, lng: loc.lng } : v.closingLocation;
+        return { ...withEntries(v, entries), status: newStatus, date: todayFormatted, closingLocation };
+      });
+      if (follow) updatedVisits = [{ ...follow, parentId: (updatedVisits.find(v => sameVisit(v, target)) || target).id }, ...updatedVisits];
+      return updatedVisits;
     });
+    clearDraft(target);
     setLoadingAction(null); navigateTo('home'); 
   };
 
   const handleUpdateVisitStatus = (newStatus) => {
-    setLoadingAction(newStatus);
+    if (loadingAction) return;
     let finalNotes = sanitizeInput(editedNotes);
+    const savedNotes = getLog(liveVisit()).some(e => e.kind === 'note' && e.by === currentUserId && e.at && Date.parse(e.at) >= openedAt);
+    if (newStatus === 'completed' && finalNotes.trim() === '' && !savedNotes) {
+      alert('Escribe la conclusión en Comentarios antes de cerrar.');
+      return;
+    }
+    setLoadingAction(newStatus);
     if (newStatus === 'missed' && finalNotes.trim() === '') finalNotes = 'Actividad reportada como no atendida/perdida.';
+    if (newStatus === 'completed' && finalNotes.trim() === '') finalNotes = '✔ Completada';
     if (selectedVisit.type === 'call' && calledPhone.trim() !== '') {
        finalNotes = `[Llamada al: ${sanitizeInput(calledPhone)}] - ${finalNotes}`;
        if (setClients) {
@@ -282,17 +344,36 @@ export default function Agenda(props) {
        }
     }
     if ((newStatus === 'completed' || newStatus === 'missed') && selectedVisit.type === 'visit') {
-      const fresh = lastFixRef.current?.lat && Date.now() - lastFixRef.current.at < 120000 ? lastFixRef.current : null;
-      (fresh ? Promise.resolve(fresh) : getCurrentLocation()).then((loc) => {
-        if (loc.error) {
-          finalizeUpdate(newStatus, finalNotes + `\n⚠️ (Sin GPS: ${loc.error})`);
-        } else {
-          const where = `\n📍 Ubicación de cierre (±${loc.accuracy} m): ${mapsLink(loc.lat.toFixed(6), loc.lng.toFixed(6))}`;
-          finalizeUpdate(newStatus, finalNotes + where, { lat: loc.lat, lng: loc.lng });
-        }
-      });
+      noteLocation().then((loc) => finalizeUpdate(newStatus, finalNotes, loc));
     } else { finalizeUpdate(newStatus, finalNotes); }
   };
+
+  // Guardar un comentario como nota aparte, sin cerrar el evento
+  const handleSaveNote = async () => {
+    const text = sanitizeInput(editedNotes).trim();
+    if (!text || loadingAction) return;
+    setLoadingAction('note');
+    const loc = await noteLocation();
+    const target = selectedVisit;
+    updateVisit(target, (v) => withEntries(v, [newEntry(user, 'note', text, loc)]));
+    setEditedNotes('');
+    setLoadingAction(null);
+  };
+
+  // Seguimiento desde un evento ya cerrado (también sirve si se cerró por error)
+  const handleCreateFollowUp = () => {
+    if (!nextStepDate || nextStepNotes.trim() === '') return alert('Pon la fecha y el detalle del seguimiento.');
+    const target = liveVisit();
+    const follow = buildFollowUp(target);
+    setVisits((current) => {
+      const list = (current || []).map(v => sameVisit(v, target) ? withEntries(v, [followUpNote(follow)]) : v);
+      return [{ ...follow, parentId: (list.find(v => sameVisit(v, target)) || target).id }, ...list];
+    });
+    setNextStepNotes(''); setNextStepDate('');
+    alert(`Seguimiento agendado para ${follow.vendor || 'el responsable'} el ${follow.date} a las ${follow.time}.`);
+  };
+
+  const liveVisit = () => safeVisits.find(v => sameVisit(v, selectedVisit)) || selectedVisit;
 
   const handleCreateNewVisit = (e) => {
     e.preventDefault();
@@ -303,6 +384,7 @@ export default function Agenda(props) {
       id: Date.now(), vendorId: assignedVendorObj.id, clientId: selectedClientObj.id, vendor: assignedVendorObj.fullName, 
       type: newVisitType, date: newVisitDate, time: newVisitTime, 
       notes: `[Planificado por ${currentUserName}]: ${sanitizeInput(newVisitNotes)}`,
+      details: sanitizeInput(newVisitNotes).trim() ? { log: [newEntry(user, 'plan', sanitizeInput(newVisitNotes))] } : {},
       status: 'scheduled', location: null 
     };
     setVisits([newActivity, ...safeVisits]); 
@@ -373,7 +455,33 @@ export default function Agenda(props) {
 
   // VISTA: DETALLE DE LA VISITA
   if (activeTab === 'visit-detail' && selectedVisit) {
-    const statusData = getStatusStyle(selectedVisit.status);
+    const visitNow = liveVisit();
+    const statusData = getStatusStyle(visitNow.status);
+    const canClose = visitNow.status === 'scheduled' && (selectedVisit.vendorId === currentUserId || isAdmin);
+    const parentVisit = visitNow.parentId ? safeVisits.find(v => v.id === visitNow.parentId || v._localId === visitNow.parentId) : null;
+    const children = safeVisits.filter(v => v.parentId !== undefined && v.parentId !== null && (v.parentId === visitNow.id || (visitNow._localId && v.parentId === visitNow._localId)));
+    const inputCls = `w-full p-3 rounded-xl outline-none focus:ring-2 focus:ring-[#367B8A] ${theme.cardBg} border ${theme.border}`;
+    const nextStepBlock = (
+      <>
+        <div className="flex flex-wrap gap-2 mb-4">
+          <button onClick={() => setNextStepType('call')} className={`flex-1 min-w-[90px] py-3 rounded-xl text-xs font-bold transition-all border-2 flex items-center justify-center gap-1 ${nextStepType === 'call' ? 'border-[#367B8A] bg-[#367B8A]/10 text-[#367B8A]' : 'border-transparent bg-white text-gray-500 dark:bg-gray-700'}`}><IconPhone size={14}/> Llamada</button>
+          <button onClick={() => setNextStepType('visit')} className={`flex-1 min-w-[90px] py-3 rounded-xl text-xs font-bold transition-all border-2 flex items-center justify-center gap-1 ${nextStepType === 'visit' ? 'bg-[#367B8A]/10 border-[#367B8A] text-[#367B8A]' : 'border-transparent bg-white text-gray-500 dark:bg-gray-700'}`}><IconMapPin size={14}/> Visita</button>
+          <button onClick={() => setNextStepType('task')} className={`flex-1 min-w-[90px] py-3 rounded-xl text-xs font-bold transition-all border-2 flex items-center justify-center gap-1 ${nextStepType === 'task' ? 'bg-purple-100 border-purple-500 text-purple-600' : 'border-transparent bg-white text-gray-500 dark:bg-gray-700'}`}><IconTask size={14}/> Tarea</button>
+        </div>
+        <div className="grid grid-cols-2 gap-3 mb-4">
+          <div><label className="text-[10px] font-black uppercase text-gray-500 tracking-widest mb-1 block">Fecha</label><input type="date" min={todayStr} value={nextStepDate} onChange={e => setNextStepDate(e.target.value)} className={inputCls} /></div>
+          <div><label className="text-[10px] font-black uppercase text-gray-500 tracking-widest mb-1 block">Hora</label><input type="time" value={nextStepTime} onChange={e => setNextStepTime(e.target.value)} className={inputCls} /></div>
+        </div>
+        {isAdmin && (
+          <div className="mb-4">
+            <label className="text-[10px] font-black uppercase text-gray-500 tracking-widest mb-1 block">Responsable del seguimiento</label>
+            <select value={assigneeId ?? currentUserId} onChange={(e) => setAssigneeId(Number(e.target.value))} className={inputCls + " font-bold"}>{renderVendorOptions()}</select>
+          </div>
+        )}
+        <label className="text-[10px] font-black uppercase text-gray-500 tracking-widest mb-1 block">Detalle del seguimiento</label>
+        <textarea rows="3" value={nextStepNotes} onChange={e => setNextStepNotes(e.target.value)} placeholder="Detalla el próximo paso..." className={inputCls + " resize-none"}></textarea>
+      </>
+    );
     const isOwner = selectedVisit.vendorId === currentUserId;
     const ownerObj = vendors?.find(v => v.id === selectedVisit.vendorId);
     const ownerName = ownerObj ? ownerObj.fullName : selectedVisit.vendor; 
@@ -382,7 +490,13 @@ export default function Agenda(props) {
       <div className={"flex flex-col flex-1 min-w-0 w-full h-full text-left " + theme.bg}>
           <div className={"p-4 md:p-6 border-b flex-shrink-0 flex items-center gap-3 " + theme.border}>
             <button onClick={() => {setSelectedVisit(null); navigateTo('home');}} className={"p-2 -ml-2 rounded-full " + (darkMode ? "hover:bg-gray-800" : "hover:bg-gray-200")}><div style={{transform: 'rotate(180deg)'}}><IconChevronRight /></div></button>
-            <h2 className={"text-xl md:text-2xl font-bold pr-20 " + theme.textPrimary}>Detalle de Cita</h2>
+            <h2 className={"text-xl md:text-2xl font-bold truncate " + theme.textPrimary}>Detalle de Cita</h2>
+            {canClose && (
+              <button onClick={() => handleUpdateVisitStatus('completed')} disabled={loadingAction !== null} title="Cerrar como completada" aria-label="Cerrar como completada"
+                className={`ml-auto mr-14 md:mr-20 w-11 h-11 rounded-full flex-shrink-0 flex items-center justify-center text-white text-2xl font-black shadow-lg active:scale-90 transition-transform ${loadingAction ? 'bg-green-400' : 'bg-green-600'}`}>
+                {loadingAction === 'completed' ? '…' : '✓'}
+              </button>
+            )}
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-4 md:p-8 pb-40">
             <div className="max-w-3xl mx-auto space-y-6">
@@ -396,7 +510,7 @@ export default function Agenda(props) {
                        <h3 className={`text-2xl md:text-3xl font-black truncate pr-2 ${theme.textPrimary}`}>{clientObj ? clientObj.name : 'Cliente Eliminado'}</h3>
                        <button onClick={() => { if (clientObj) navigateTo('client-detail', { client: clientObj, returnTo: 'visit-detail', visit: selectedVisit }); else alert("Cliente no existe."); }} className="w-10 h-10 rounded-full flex-shrink-0 flex items-center justify-center bg-gray-100 text-gray-500 hover:bg-[#367B8A] hover:text-white transition-colors dark:bg-gray-800"><IconChevronRight /></button>
                      </div>
-                     <p className={"text-sm font-bold text-gray-400 mt-2 uppercase tracking-widest"}>🗓️ {selectedVisit.date} {selectedVisit.time ? `⏰ ${selectedVisit.time}` : ''} · 👤 {ownerName}</p>
+                     <p className={"text-sm font-bold text-gray-400 mt-2 uppercase tracking-widest"}>🗓️ {visitNow.date} {visitNow.time ? `⏰ ${visitNow.time}` : ''} · 👤 {ownerName}</p>
                      {clientObj && (
                         <div className="flex flex-wrap gap-3 mt-5 pt-5 border-t border-gray-100 dark:border-gray-800">
                           {clientObj.phones?.[0] && (
@@ -410,13 +524,17 @@ export default function Agenda(props) {
                    </div>
                    <div className={`w-[30px] -my-6 -mr-6 flex-shrink-0 ${statusData.strip}`}></div>
                 </div>
-                {selectedVisit.notes && (
-                  <div className={`p-6 md:p-8 rounded-3xl border bg-gray-50 dark:bg-gray-800/30 ${theme.border}`}>
-                    <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-4">Bitácora de Notas</p>
-                    <p className={`text-base md:text-lg whitespace-pre-wrap leading-relaxed font-medium ${theme.textPrimary}`}>{selectedVisit.notes}</p>
+                <NoteBubbles key={visitNow.id} visit={visitNow} user={user} settings={settings} darkMode={darkMode} onOpenParent={parentVisit ? () => openVisitDetail(parentVisit) : null} />
+                {children.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {children.map(c => (
+                      <button key={c.id} onClick={() => openVisitDetail(c)} className={`text-xs font-bold px-3 py-2 rounded-full border ${theme.border} ${theme.cardBg} text-[#367B8A]`}>
+                        ➜ {typeName[c.type]} {c.date} {c.time || ''} · {vendorName(c.vendorId) || c.vendor} · {getStatusStyle(c.status).text}
+                      </button>
+                    ))}
                   </div>
                 )}
-                {selectedVisit.status === 'scheduled' && (isOwner || isAdmin) && (
+                {canClose && (
                   <div className={"p-6 md:p-8 rounded-[2.5rem] shadow-xl border " + theme.cardBg + " " + theme.border}>
                     <h3 className="text-xl font-black border-b pb-4 mb-6">Reportar Resultado</h3>
                     {selectedVisit.type === 'call' && (
@@ -425,22 +543,17 @@ export default function Agenda(props) {
                          <input value={calledPhone} onChange={(e) => setCalledPhone(e.target.value)} className={`w-full p-4 rounded-xl border border-orange-100 outline-none focus:ring-2 focus:ring-orange-500 font-bold text-orange-600 bg-orange-50 dark:bg-orange-900/10`} />
                       </div>
                     )}
-                    <label className={"text-[10px] font-black uppercase text-[#367B8A] tracking-widest mb-2 block"}>Conclusiones *</label>
-                    <textarea value={editedNotes} onChange={(e) => setEditedNotes(e.target.value)} className={"w-full p-5 rounded-xl border-none outline-none resize-none text-lg focus:ring-2 focus:ring-[#367B8A] " + theme.inputBg} rows="4"></textarea>
+                    <label className={"text-[10px] font-black uppercase text-[#367B8A] tracking-widest mb-2 block"}>Comentarios</label>
+                    <textarea value={editedNotes} onChange={(e) => setEditedNotes(e.target.value)} placeholder="Lo que vas escribiendo se guarda solo en el teléfono" className={"w-full p-5 rounded-xl border-none outline-none resize-none text-lg focus:ring-2 focus:ring-[#367B8A] " + theme.inputBg} rows="4"></textarea>
+                    <div className="flex justify-end mt-2">
+                      <button onClick={handleSaveNote} disabled={!editedNotes.trim() || loadingAction !== null} className={`px-4 py-2 rounded-full text-sm font-bold text-white bg-[#367B8A] shadow active:scale-95 transition-transform ${!editedNotes.trim() ? 'opacity-40' : ''}`}>
+                        {loadingAction === 'note' ? 'Guardando…' : '💬 Guardar nota'}
+                      </button>
+                    </div>
                     
                     <div className="mt-8 pt-6 border-t border-gray-200 dark:border-gray-700 bg-[#F0F5F6] dark:bg-gray-800/50 -mx-6 md:-mx-8 px-6 md:px-8 pb-6 rounded-b-[2.5rem]">
                       <h4 className="text-[11px] font-black uppercase text-[#367B8A] tracking-widest mb-4">▶ Programar Próximo Paso</h4>
-                      {/* CORRECCIÓN: Botones "Líquidos" */}
-                      <div className="flex flex-wrap gap-2 mb-4">
-                        <button onClick={() => setNextStepType('call')} className={`flex-1 min-w-[90px] py-3 rounded-xl text-xs font-bold transition-all border-2 flex items-center justify-center gap-1 ${nextStepType === 'call' ? 'border-[#367B8A] bg-[#367B8A]/10 text-[#367B8A]' : 'border-transparent bg-white text-gray-500 dark:bg-gray-700'}`}><IconPhone size={14}/> Llamada</button>
-                        <button onClick={() => setNextStepType('visit')} className={`flex-1 min-w-[90px] py-3 rounded-xl text-xs font-bold transition-all border-2 flex items-center justify-center gap-1 ${nextStepType === 'visit' ? 'bg-[#367B8A]/10 border-[#367B8A] text-[#367B8A]' : 'border-transparent bg-white text-gray-500 dark:bg-gray-700'}`}><IconMapPin size={14}/> Visita</button>
-                        <button onClick={() => setNextStepType('task')} className={`flex-1 min-w-[90px] py-3 rounded-xl text-xs font-bold transition-all border-2 flex items-center justify-center gap-1 ${nextStepType === 'task' ? 'bg-purple-100 border-purple-500 text-purple-600' : 'border-transparent bg-white text-gray-500 dark:bg-gray-700'}`}><IconTask size={14}/> Tarea</button>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-                        <input type="date" value={nextStepDate} onChange={e => setNextStepDate(e.target.value)} className={`w-full p-3 rounded-xl outline-none focus:ring-2 focus:ring-[#367B8A] ${theme.cardBg} border ${theme.border}`} />
-                        <input type="time" value={nextStepTime} onChange={e => setNextStepTime(e.target.value)} className={`w-full p-3 rounded-xl outline-none focus:ring-2 focus:ring-[#367B8A] ${theme.cardBg} border ${theme.border}`} />
-                      </div>
-                      <textarea rows="3" value={nextStepNotes} onChange={e => setNextStepNotes(e.target.value)} placeholder="Detalla el próximo paso..." className={`w-full p-3 rounded-xl outline-none resize-none focus:ring-2 focus:ring-[#367B8A] ${theme.cardBg} border ${theme.border}`}></textarea>
+                      {nextStepBlock}
                     </div>
                     {watchingVisit && (
                       <p className={`mt-6 text-xs font-bold ${gpsState === 'error' ? 'text-amber-600' : theme.textSecondary}`}>
@@ -450,9 +563,16 @@ export default function Agenda(props) {
                       </p>
                     )}
                     <div className="flex flex-col md:flex-row gap-4 mt-8">
-                      <button disabled={loadingAction !== null || editedNotes.trim() === ''} onClick={() => handleUpdateVisitStatus('completed')} className={`flex-1 text-white font-bold py-4 rounded-xl shadow-md transition-all active:scale-95 ${loadingAction === 'completed' ? 'bg-green-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-500'} ${editedNotes.trim() === '' ? 'opacity-50 cursor-not-allowed' : ''}`}>✔ Completar Éxito</button>
+                      <button disabled={loadingAction !== null} onClick={() => handleUpdateVisitStatus('completed')} className={`flex-1 text-white font-bold py-4 rounded-xl shadow-md transition-all active:scale-95 ${loadingAction === 'completed' ? 'bg-green-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-500'}`}>✔ Completar Éxito</button>
                       <button disabled={loadingAction !== null} onClick={() => handleUpdateVisitStatus('missed')} className={`flex-1 font-bold py-4 rounded-xl transition-all active:scale-95 ${darkMode ? "text-red-400 bg-red-900/20 border border-red-900/50" : "text-[#DC2626] bg-red-50 border border-red-100"} ${loadingAction === 'missed' ? 'opacity-50 cursor-not-allowed' : 'hover:bg-red-100'}`}>✖ No Atendida / Perdida</button>
                     </div>
+                  </div>
+                )}
+                {!canClose && visitNow.status !== 'scheduled' && (
+                  <div className={"p-6 md:p-8 rounded-[2.5rem] shadow-sm border " + theme.cardBg + " " + theme.border}>
+                    <h3 className="text-[11px] font-black uppercase text-[#367B8A] tracking-widest mb-4">➕ Crear seguimiento relacionado</h3>
+                    {nextStepBlock}
+                    <button onClick={handleCreateFollowUp} className="w-full mt-5 py-4 rounded-xl text-white font-bold bg-[#367B8A] shadow-md active:scale-95 transition-transform">Agendar seguimiento</button>
                   </div>
                 )}
             </div>

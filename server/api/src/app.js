@@ -10,6 +10,8 @@ import {
 
 const ADMIN = 'Administrador';
 const LEADER = 'Jefe de Equipo';
+// Ajustes generales que decide el administrador y aplican a todos los teléfonos
+const SETTING_DEFAULTS = { showLocationsToLeaders: false };
 
 export function buildApp({ logger = true } = {}) {
   const app = Fastify({ logger, bodyLimit: 20 * 1024 * 1024 }); // el import trae todos los datos de un teléfono
@@ -32,6 +34,19 @@ export function buildApp({ logger = true } = {}) {
     if (!roles.includes(req.me.role)) throw Object.assign(new Error('Sin permiso'), { statusCode: 403 });
   };
   const signFor = (u) => app.jwt.sign({ id: u.id, role: u.role });
+
+  // Tablas nuevas que se agregan solas al arrancar (no hace falta correr SQL a mano en el VPS)
+  app.addHook('onReady', async () => {
+    await q(`CREATE TABLE IF NOT EXISTS app_settings (
+      key        TEXT PRIMARY KEY,
+      value      JSONB NOT NULL,
+      updated_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
+  });
+  const loadSettings = async () => {
+    const { rows } = await q('SELECT key, value FROM app_settings');
+    return { ...SETTING_DEFAULTS, ...Object.fromEntries(rows.filter((r) => r.key in SETTING_DEFAULTS).map((r) => [r.key, r.value])) };
+  };
 
   app.get('/health', async () => {
     await q('SELECT 1');
@@ -72,12 +87,27 @@ export function buildApp({ logger = true } = {}) {
 
   // ---------- Carga inicial: lo mismo que la app tenía en localStorage ----------
   app.get('/bootstrap', { preHandler: auth }, async (req) => {
-    const [vendors, clients, visits] = await Promise.all([
+    const [vendors, clients, visits, settings] = await Promise.all([
       q(`${VENDOR_SQL} ORDER BY full_name`),
       q(`${CLIENT_SQL} ORDER BY c.name`),
       q(`${VISIT_SQL} ORDER BY a.date DESC, a.time DESC NULLS LAST`),
+      loadSettings(),
     ]);
-    return { me: vendors.rows.find((v) => v.id === req.me.id), vendors: vendors.rows, clients: clients.rows, visits: visits.rows };
+    return { me: vendors.rows.find((v) => v.id === req.me.id), vendors: vendors.rows, clients: clients.rows, visits: visits.rows, settings };
+  });
+
+  // ---------- Ajustes generales (solo el administrador los cambia) ----------
+  app.put('/settings', { preHandler: onlyRoles(ADMIN) }, async (req, reply) => {
+    const b = req.body || {};
+    const keys = Object.keys(b).filter((k) => k in SETTING_DEFAULTS);
+    if (!keys.length) return reply.code(400).send({ error: 'Ajuste desconocido' });
+    for (const k of keys) {
+      if (typeof b[k] !== typeof SETTING_DEFAULTS[k]) return reply.code(400).send({ error: `Valor inválido para ${k}` });
+      await q(`INSERT INTO app_settings (key, value, updated_by) VALUES ($1, $2, $3)
+               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [k, JSON.stringify(b[k]), req.me.id]);
+    }
+    return loadSettings();
   });
 
   // ---------- Usuarios ----------

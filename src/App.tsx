@@ -51,6 +51,8 @@ export default function App() {
   const [profiles, setProfiles] = useState(() => safeGetLocal('srv_profiles', []));
   const [setupNeeded, setSetupNeeded] = useState(false);
   const [syncStatus, setSyncStatus] = useState({ pending: 0, offline: false });
+  // Ajustes generales que decide el administrador (p. ej. si los jefes ven las ubicaciones)
+  const [settings, setSettings] = useState(() => safeGetLocal('srv_settings', {}));
 
   const engineRef = useRef(null);
   if (apiMode && !engineRef.current) {
@@ -62,6 +64,11 @@ export default function App() {
     );
   }
   const engine = engineRef.current;
+  if (engine) engine.onSettings = (st) => { setSettings(st); localStorage.setItem('srv_settings', JSON.stringify(st)); };
+  const updateSettings = async (patch) => {
+    const st = await api('PUT', '/settings', patch);
+    setSettings(st); localStorage.setItem('srv_settings', JSON.stringify(st));
+  };
 
   const { setClients, setVisits, setVendors } = useMemo(() => apiMode ? {
     setClients: (v) => engine.set('client', v),
@@ -154,6 +161,26 @@ export default function App() {
     setNavParams(params);
   };
 
+  // ---> BOTÓN "ATRÁS" DE ANDROID: regresa a la pantalla anterior en vez de cerrar la app <---
+  // Dejamos una entrada de historial "de guardia"; al usar atrás la reponemos y navegamos dentro de la app.
+  const navRef = useRef({ activeTab, navParams });
+  navRef.current = { activeTab, navParams };
+  useEffect(() => {
+    if (!user) return;
+    window.history.pushState({ kliniken: true }, '');
+    const onPop = () => {
+      const { activeTab: tab, navParams: p } = navRef.current;
+      if (tab === 'home') { window.history.back(); return; } // en la agenda, atrás sí sale de la app
+      if (tab === 'client-detail' && p?.returnTo === 'visit-detail') navigateTo('visit-detail', { restoreVisit: p.visit });
+      else if (tab === 'new-client' && p?.returnTo === 'new-visit') navigateTo('new-visit', { restoreDraft: p.draftVisit });
+      else if (['client-detail', 'new-client'].includes(tab)) navigateTo('clients');
+      else navigateTo('home');
+      window.history.pushState({ kliniken: true }, '');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [user?.id]);
+
   if (!user) return (
     apiMode
       ? <Login setUser={setUser} darkMode={darkMode} theme={theme} vendors={profiles} setVendors={() => {}} setClients={() => {}} setVisits={() => {}} apiMode setupNeeded={setupNeeded} onApiLogin={handleApiLogin} onApiSetup={handleApiSetup} />
@@ -188,7 +215,7 @@ export default function App() {
         <main className="flex-1 flex overflow-hidden relative">
           <div className="absolute top-4 right-4 md:top-6 md:right-8 z-40 flex items-center gap-3">
              <div className="hidden md:flex">
-               {['home', 'visit-detail'].includes(activeTab) && (
+               {activeTab === 'home' && (
                  <button onClick={() => navigateTo('new-visit')} className="flex items-center gap-2 px-5 py-2.5 rounded-full text-white font-bold shadow-lg hover:scale-105 transition-transform bg-[#367B8A]">
                    <div className="w-5 h-5 flex items-center justify-center"><IconPlus /></div> 
                    <span>Nueva Tarea</span>
@@ -212,7 +239,7 @@ export default function App() {
           </div>
 
           <div className="md:hidden absolute bottom-24 right-6 z-40">
-             {['home', 'visit-detail'].includes(activeTab) && (
+             {activeTab === 'home' && (
                  <button onClick={() => navigateTo('new-visit')} className="w-14 h-14 rounded-full text-white shadow-2xl flex items-center justify-center bg-[#367B8A] active:scale-95 transition-transform">
                    <div className="w-6 h-6"><IconPlus /></div>
                  </button>
@@ -224,12 +251,12 @@ export default function App() {
              )}
           </div>
 
-          {['home', 'visit-detail', 'new-visit'].includes(activeTab) && <Agenda user={user} visits={visits || []} setVisits={setVisits} clients={clients || []} setClients={setClients} vendors={vendors || []} theme={theme} darkMode={darkMode} activeTab={activeTab} navigateTo={navigateTo} navParams={navParams} />}
+          {['home', 'visit-detail', 'new-visit'].includes(activeTab) && <Agenda user={user} visits={visits || []} setVisits={setVisits} clients={clients || []} setClients={setClients} vendors={vendors || []} theme={theme} darkMode={darkMode} activeTab={activeTab} navigateTo={navigateTo} navParams={navParams} settings={settings} />}
           {['clients', 'client-detail', 'new-client'].includes(activeTab) && <Clients user={user} clients={clients || []} setClients={setClients} vendors={vendors || []} theme={theme} darkMode={darkMode} activeTab={activeTab} navigateTo={navigateTo} navParams={navParams} />}
           {activeTab === 'metrics' && <Metrics visits={visits || []} clients={clients || []} user={user} theme={theme} darkMode={darkMode} vendors={vendors || []} />}
           
           {/* PASAMOS textScale y setTextScale A LOS AJUSTES */}
-          {activeTab === 'settings' && <Settings user={user} setUser={setUser} darkMode={darkMode} setDarkMode={setDarkMode} textScale={textScale} setTextScale={setTextScale} clients={clients || []} setClients={setClients} visits={visits || []} setVisits={setVisits} vendors={vendors || []} setVendors={setVendors} theme={theme} onApiImport={apiMode ? handleApiImport : null} />}
+          {activeTab === 'settings' && <Settings user={user} setUser={setUser} darkMode={darkMode} setDarkMode={setDarkMode} textScale={textScale} setTextScale={setTextScale} clients={clients || []} setClients={setClients} visits={visits || []} setVisits={setVisits} vendors={vendors || []} setVendors={setVendors} theme={theme} onApiImport={apiMode ? handleApiImport : null} settings={settings} onUpdateSettings={apiMode ? updateSettings : null} />}
         </main>
       </div>
       <style dangerouslySetInnerHTML={{__html: `.animate-fade-in { animation: fadeIn 0.4s ease-out; } @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } } .animate-slide-enter { animation: slideEnter 0.4s ease-out; } @keyframes slideEnter { from { opacity: 0; transform: translateX(20px); } to { opacity: 1; transform: translateX(0); } } .scrollbar-hide::-webkit-scrollbar { display: none; }`}} />

@@ -16,6 +16,8 @@ before(async () => {
   const db = process.env.PGDATABASE || '';
   if (!db || db === 'kliniken_crm') throw new Error('Las pruebas borran datos: usa PGDATABASE con una base desechable, nunca kliniken_crm');
   app = buildApp({ logger: false });
+  await app.ready(); // crea las tablas nuevas (app_settings)
+  await pool.query('TRUNCATE app_settings');
   await pool.query('TRUNCATE users, clients, activities, client_phones, client_edits RESTART IDENTITY CASCADE');
 });
 after(async () => { await app.close(); await pool.end(); });
@@ -94,4 +96,35 @@ test('importar el código de sincronización de la app sin duplicar', async () =
   const anaToken = r.body.token;
   r = await call('POST', '/import', { code: legacyCode(data) }, anaToken);
   assert.equal(r.status, 403, 'un vendedor no puede importar');
+});
+
+test('ajustes generales: solo el administrador los cambia y llegan en bootstrap', async () => {
+  let r = await call('GET', '/bootstrap');
+  assert.equal(r.body.settings.showLocationsToLeaders, false);
+  r = await call('PUT', '/settings', { showLocationsToLeaders: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.showLocationsToLeaders, true);
+  r = await call('PUT', '/settings', { showLocationsToLeaders: 'si' });
+  assert.equal(r.status, 400);
+  r = await call('PUT', '/settings', { otraCosa: true });
+  assert.equal(r.status, 400);
+  const ana = (await call('GET', '/bootstrap')).body.vendors.find((v) => v.fullName === 'Ana López');
+  const anaToken = (await call('POST', '/auth/login', { userId: ana.id, password: 'vende123' }, null)).body.token;
+  r = await call('PUT', '/settings', { showLocationsToLeaders: false }, anaToken);
+  assert.equal(r.status, 403);
+  r = await call('GET', '/bootstrap', null, anaToken);
+  assert.equal(r.body.settings.showLocationsToLeaders, true);
+});
+
+test('notas de una visita y seguimiento ligado se guardan en details y parentId', async () => {
+  const b = (await call('GET', '/bootstrap')).body;
+  const client = b.clients[0];
+  let r = await call('POST', '/visits', { clientId: client.id, type: 'visit', date: '2026-12-11', time: '09:00', status: 'scheduled', notes: 'Objetivo' });
+  const visit = r.body;
+  const log = [{ at: '2026-12-11T16:00:00.000Z', by: 1, name: 'Alan', text: 'Primera nota', loc: { lat: 21.88, lng: -102.29, acc: 12 } }];
+  r = await call('PUT', `/visits/${visit.id}`, { ...visit, details: { ...visit.details, log } });
+  assert.deepEqual(r.body.details.log, log);
+  r = await call('POST', '/visits', { clientId: client.id, type: 'call', date: '2026-12-12', time: '10:00', status: 'scheduled', parentId: visit.id, vendorId: b.vendors.find((v) => v.fullName === 'Ana López').id });
+  assert.equal(r.body.parentId, visit.id);
+  assert.equal(r.body.vendor, 'Ana López');
 });
