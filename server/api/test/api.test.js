@@ -18,7 +18,7 @@ before(async () => {
   if (!db || db === 'kliniken_crm') throw new Error('Las pruebas borran datos: usa PGDATABASE con una base desechable, nunca kliniken_crm');
   app = buildApp({ logger: false });
   await app.ready(); // crea las tablas nuevas (app_settings)
-  await pool.query('TRUNCATE app_settings, push_subscriptions, push_sent');
+  await pool.query('TRUNCATE app_settings, push_subscriptions, push_sent, change_history, backup_reports');
   await pool.query('TRUNCATE users, clients, activities, client_phones, client_edits RESTART IDENTITY CASCADE');
 });
 after(async () => { await app.close(); await pool.end(); });
@@ -211,4 +211,42 @@ test('una copia vieja de otro teléfono no desatiende un evento ni borra sus not
   assert.equal(o.status, 'missed');
   assert.equal(o.details.log.at(-1).kind, 'system');
   assert.equal(v.find((x) => x.id === stale.id).status, 'completed');
+});
+
+test('cambios por campo e historial: lo que el teléfono no tocó se queda como está', async () => {
+  const b = (await call('GET', '/bootstrap')).body;
+  const client = b.clients[0];
+  let r = await call('POST', '/visits', { clientId: client.id, type: 'visit', date: '2026-12-15', time: '09:00', status: 'scheduled', notes: 'Objetivo', details: { log: [] } });
+  const stale = r.body;
+  const close = { id: 'c9', at: '2026-12-15T16:00:00.000Z', by: 1, name: 'Alan', kind: 'close', text: 'Cerrado bien' };
+  r = await call('PUT', `/visits/${stale.id}`, { ...stale, status: 'completed', details: { log: [close] }, notes: 'Objetivo\n\n---\nCerrado bien', _changed: ['status', 'details', 'details.log', 'notes'] });
+  assert.equal(r.body.status, 'completed');
+  // Otro teléfono con la copia vieja solo cambia la hora
+  r = await call('PUT', `/visits/${stale.id}`, { ...stale, time: '11:30', _changed: ['time'] });
+  assert.equal(r.body.time, '11:30');
+  assert.equal(r.body.status, 'completed');
+  assert.match(r.body.notes, /Cerrado bien/);
+  assert.deepEqual(r.body.details.log.map((e) => e.id), ['c9']);
+  assert.equal(r.body.details._changed, undefined);
+  assert.equal(r.body.date, stale.date);
+  // Cada cambio deja la versión anterior en el historial, con quién lo hizo
+  const { rows } = await pool.query("SELECT changed_by, old_row FROM change_history WHERE table_name = 'activities' AND row_id = $1 ORDER BY id", [stale.id]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].old_row.status, 'scheduled');
+  assert.equal(rows[1].old_row.status, 'completed');
+  assert.ok(rows[1].changed_by);
+});
+
+test('respaldos: el iMac reporta con su clave y se detecta si dejan de llegar', async () => {
+  const { checkBackupsFresh } = await import('../src/backup.js');
+  process.env.BACKUP_TOKEN = 'b'.repeat(64);
+  assert.equal(await checkBackupsFresh(), false); // sin reportes todavía: no molesta
+  let res = await app.inject({ method: 'POST', url: '/backup/report', payload: { ok: true }, headers: { authorization: 'Backup malo' } });
+  assert.equal(res.statusCode, 401);
+  res = await app.inject({ method: 'POST', url: '/backup/report', payload: { ok: true, detail: '' }, headers: { authorization: `Backup ${'b'.repeat(64)}` } });
+  assert.equal(res.statusCode, 200);
+  assert.equal(await checkBackupsFresh(), false);
+  assert.equal(await checkBackupsFresh(Date.now() + 27 * 3600000), true); // 27 h sin respaldo: avisa
+  assert.equal(await checkBackupsFresh(Date.now() + 28 * 3600000), false); // y no repite el mismo día
+  delete process.env.BACKUP_TOKEN;
 });

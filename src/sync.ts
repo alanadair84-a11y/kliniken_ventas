@@ -11,7 +11,7 @@
 import { api, ApiError, plainPassword } from './api';
 
 export type Kind = 'client' | 'visit' | 'vendor';
-type Op = { kind: Kind; action: 'create' | 'update' | 'password' | 'clearAll'; id?: any; data?: any };
+type Op = { kind: Kind; action: 'create' | 'update' | 'password' | 'clearAll'; id?: any; data?: any; changed?: string[] };
 
 const PATH: Record<Kind, string> = { client: '/clients', visit: '/visits', vendor: '/vendors' };
 const OPS_KEY = 'srv_pending_ops';
@@ -27,6 +27,22 @@ const save = (key: string, value: any) => { try { localStorage.setItem(key, JSON
 export const isLocalId = (id: any) => Number(id) > 1e11;
 const empty = (v: any) => v === null || v === undefined || v === '';
 const withoutPassword = ({ password, ...rest }: any) => rest;
+const same = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
+
+// Qué campos cambió este teléfono. El servidor aplica solo esos y deja lo demás como está,
+// así una copia vieja nunca pisa lo que otro capturó (notas, cierres, cambios de fecha...).
+export function changedFields(p: any, n: any): string[] {
+  const out: string[] = [];
+  for (const k of new Set([...Object.keys(p || {}), ...Object.keys(n || {})])) {
+    if (k === 'id' || k === '_localId' || same(p?.[k], n?.[k])) continue;
+    out.push(k);
+    if (k === 'details') {
+      const a = p?.details || {}, b = n?.details || {};
+      for (const d of new Set([...Object.keys(a), ...Object.keys(b)])) if (!same(a[d], b[d])) out.push(`details.${d}`);
+    }
+  }
+  return out;
+}
 
 export type SyncStatus = { pending: number; offline: boolean };
 
@@ -100,7 +116,7 @@ export class SyncEngine {
       }
       const a = kind === 'vendor' ? withoutPassword(p) : p;
       const b = kind === 'vendor' ? withoutPassword(n) : n;
-      if (JSON.stringify(a) !== JSON.stringify(b)) ops.push({ kind, action: 'update', id: n.id, data: n });
+      if (!same(a, b)) ops.push({ kind, action: 'update', id: n.id, data: n, ...(kind === 'visit' ? { changed: changedFields(p, n) } : {}) });
     }
     // "Limpiar base de datos de clientes" de Ajustes deja la lista vacía
     if (kind === 'client' && next.length === 0 && prev.length > 0) ops.push({ kind, action: 'clearAll' });
@@ -119,7 +135,11 @@ export class SyncEngine {
       for (const op of ops) {
         if (op.action === 'update') {
           const i = this.ops.findIndex((o, idx) => idx > 0 && o.action === 'update' && o.kind === op.kind && String(o.id) === String(op.id));
-          if (i > 0) { this.ops[i] = op; continue; }
+          if (i > 0) {
+            const prev = this.ops[i].changed;
+            this.ops[i] = { ...op, changed: prev && op.changed ? [...new Set([...prev, ...op.changed])] : undefined };
+            continue;
+          }
         }
         this.ops.push(op);
       }
@@ -172,6 +192,7 @@ export class SyncEngine {
       return;
     }
     if (isLocalId(id)) return; // su alta falló; no hay qué actualizar
+    if (op.kind === 'visit' && Array.isArray(op.changed)) body._changed = op.changed;
     await api('PUT', `${PATH[op.kind]}/${id}`, body);
   }
 

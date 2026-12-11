@@ -2,6 +2,7 @@
 // puede mandar una actividad completa con datos de antes. Aquí se junta lo que ya está
 // guardado con lo que llega, para que nunca se pierdan notas ni se "desatienda" un evento.
 import { q } from './db.js';
+import { checkBackupsFresh } from './backup.js';
 
 const SEP = '\n\n---\n';
 const AUTO_MISSED = 'Actividad marcada como PERDIDA automáticamente';
@@ -44,22 +45,41 @@ export function mergeNotes(current, incoming) {
 const dropAutoMissed = (log) => log.filter((e) => !(e?.kind === 'system' && String(e?.text || '').includes(AUTO_MISSED)));
 const dropAutoMissedText = (notes) => (notes ? notes.split(SEP).filter((s) => !s.includes(AUTO_MISSED)).join(SEP) : notes);
 
-// cols = columnas que mandó la app (visitColumns); cur = fila guardada en la base
-export function mergeVisit(cur, cols) {
+// Qué campo de la app llena cada columna
+const COL_KEYS = {
+  partner_id: ['clientId'], user_id: ['vendorId'], type: ['type'], status: ['status'], date: ['date'], time: ['time'],
+  check_in_at: ['checkInTime'], closing_lat: ['closingLocation'], closing_lng: ['closingLocation'], parent_id: ['parentId'],
+};
+
+// cols = columnas que mandó la app (visitColumns); cur = fila guardada en la base.
+// changed = campos que ese teléfono cambió de verdad (las versiones nuevas de la app lo mandan):
+// todo lo demás se queda como está en la base, aunque la copia del teléfono sea vieja.
+export function mergeVisit(cur, cols, changed = null) {
   const out = { ...cols };
+  const did = (k) => !changed || changed.has(k);
+  if (changed) {
+    for (const [col, keys] of Object.entries(COL_KEYS)) {
+      if (col in cur && !keys.some(did)) { if (col === 'partner_id' && !cur[col]) continue; out[col] = cur[col]; }
+    }
+  }
   // Un evento atendido nunca vuelve a "perdido" ni a "programado"
-  const stale = cur.status === 'completed' && cols.status !== 'completed';
+  const stale = cur.status === 'completed' && out.status !== 'completed';
   if (stale) out.status = 'completed';
 
   const curDetails = cur.details || {};
   const newDetails = cols.details || {};
   let log = mergeLogs(curDetails.log, newDetails.log);
   if (out.status === 'completed') log = dropAutoMissed(log);
-  // Si llega una copia vieja, lo guardado gana en los demás campos de details
-  out.details = stale ? { ...newDetails, ...curDetails } : { ...curDetails, ...newDetails };
+  if (changed) {
+    out.details = { ...curDetails };
+    for (const [k, v] of Object.entries(newDetails)) if (changed.has(`details.${k}`) || changed.has(k)) out.details[k] = v;
+  } else {
+    // Si llega una copia vieja, lo guardado gana en los demás campos de details
+    out.details = stale ? { ...newDetails, ...curDetails } : { ...curDetails, ...newDetails };
+  }
   if (Array.isArray(curDetails.log) || Array.isArray(newDetails.log)) out.details.log = log;
 
-  let notes = mergeNotes(cur.notes, cols.notes);
+  let notes = did('notes') ? mergeNotes(cur.notes, cols.notes) : cur.notes;
   if (out.status === 'completed') notes = dropAutoMissedText(notes);
   out.notes = notes;
 
@@ -75,6 +95,30 @@ export function mergeVisit(cur, cols) {
     for (const k of ['closing_lat', 'closing_lng', 'check_in_at', 'date', 'time']) if (cur[k] !== undefined) out[k] = cur[k];
   }
   return out;
+}
+
+// Historial: cada cambio o borrado guarda la versión anterior del registro en change_history.
+// Si algo se pisa o se borra, se recupera de ahí.
+export async function ensureHistory() {
+  await q(`CREATE TABLE IF NOT EXISTS change_history (
+    id         BIGSERIAL PRIMARY KEY,
+    table_name TEXT NOT NULL,
+    row_id     BIGINT,
+    op         TEXT NOT NULL,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    changed_by BIGINT,
+    old_row    JSONB NOT NULL)`);
+  await q('CREATE INDEX IF NOT EXISTS change_history_row_idx ON change_history (table_name, row_id, changed_at)');
+  await q(`CREATE OR REPLACE FUNCTION kliniken_keep_history() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      INSERT INTO change_history (table_name, row_id, op, changed_by, old_row)
+      VALUES (TG_TABLE_NAME, OLD.id, TG_OP, NULLIF(current_setting('kliniken.user_id', true), '')::bigint, to_jsonb(OLD));
+      RETURN NULL;
+    END $$`);
+  for (const t of ['activities', 'clients', 'client_phones']) {
+    const { rows } = await q('SELECT 1 FROM pg_trigger WHERE tgname = $1', [`${t}_history`]);
+    if (!rows[0]) await q(`CREATE TRIGGER ${t}_history AFTER UPDATE OR DELETE ON ${t} FOR EACH ROW EXECUTE FUNCTION kliniken_keep_history()`);
+  }
 }
 
 // Marca como perdidas las actividades programadas de días pasados (hora de México).
@@ -98,6 +142,8 @@ export async function markOverdueMissed() {
 export function startMaintenance(log) {
   const tick = async () => {
     try { const n = await markOverdueMissed(); if (n) log?.info(`Actividades vencidas marcadas como perdidas: ${n}`); }
+    catch (e) { log?.error(e); }
+    try { if (await checkBackupsFresh()) log?.warn('Respaldo atrasado: aviso enviado'); }
     catch (e) { log?.error(e); }
   };
   setTimeout(tick, 3000);
